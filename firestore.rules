@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Global Hardened Primitives
+    // Global Hardened Primitives (Shared-Church Invite-Only RBAC)
     // =========================================================================
     function isSignedIn() {
       return request.auth != null;
@@ -19,7 +19,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'ronalkra@gmail.com';
+      return isVerifiedUser() && request.auth.token.email is string && request.auth.token.email.lower() == 'ronalkra@gmail.com';
     }
 
     function isAdmin() {
@@ -29,8 +29,52 @@ service cloud.firestore {
       );
     }
 
+    function staffPath() {
+      return /databases/$(database)/documents/staff/$(request.auth.uid);
+    }
+
+    function isActiveStaff() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(staffPath()) &&
+        get(staffPath()).data.active == true
+      );
+    }
+
+    function hasRole(allowedRoles) {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        exists(staffPath()) &&
+        get(staffPath()).data.active == true &&
+        get(staffPath()).data.role in allowedRoles
+      );
+    }
+
+    function canManageStaff() {
+      return hasRole(['pastor']);
+    }
+
+    function canWriteRegistry() {
+      return hasRole(['pastor', 'secretaria']);
+    }
+
+    function canTakeAttendance() {
+      return hasRole(['pastor', 'secretaria', 'lider']);
+    }
+
+    function hasMatchingInvite(role) {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/invites/$(request.auth.token.email.lower())) &&
+        get(/databases/$(database)/documents/invites/$(request.auth.token.email.lower())).data.role == role;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmailKey(emailKey) {
+      return emailKey is string && emailKey.size() >= 3 && emailKey.size() <= 180;
     }
 
     function isOptionalId(id) {
@@ -53,11 +97,12 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
-    function ownsDoc(collectionName, docId) {
-      return isAdmin() || (
-        exists(/databases/$(database)/documents/$(collectionName)/$(docId)) &&
-        get(/databases/$(database)/documents/$(collectionName)/$(docId)).data.ownerUid == request.auth.uid
-      );
+    function docExistsIn(collectionName, docId) {
+      return exists(/databases/$(database)/documents/$(collectionName)/$(docId));
+    }
+
+    function isFixedWeeklyService(eventId) {
+      return eventId in ['svc_escuela_dominical', 'svc_culto_oracion'];
     }
 
     // =========================================================================
@@ -72,6 +117,17 @@ service cloud.firestore {
         && isBoundedString(data.email, 3, 180)
         && data.role in ['pastor', 'secretaria', 'lider', 'consulta']
         && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidInvite(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'invitedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['email', 'displayName', 'role', 'invitedBy', 'createdAt', 'updatedAt'])
+        && isBoundedString(data.email, 3, 180)
+        && isBoundedString(data.displayName, 0, 120)
+        && data.role in ['pastor', 'secretaria', 'lider', 'consulta']
+        && isBoundedString(data.invitedBy, 1, 140)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -120,6 +176,13 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidMemberConsentFields(data) {
+      return (!('autorizacionDatos' in data) || data.autorizacionDatos is bool)
+        && (!('fechaAutorizacionDatos' in data) || isBoundedString(data.fechaAutorizacionDatos, 0, 20))
+        && (!('autorizacionAcudienteNombre' in data) || isBoundedString(data.autorizacionAcudienteNombre, 0, 140))
+        && (!('autorizacionAcudienteDocumento' in data) || isBoundedString(data.autorizacionAcudienteDocumento, 0, 40));
+    }
+
     function isValidMember(data) {
       return data.keys().hasAll([
           'ownerUid', 'codigoMiembro', 'nombres', 'apellidos', 'tipoDocumento', 'documentoIdentidad',
@@ -133,12 +196,14 @@ service cloud.firestore {
           'fechaNacimiento', 'genero', 'estadoCivil', 'telefono', 'email', 'direccion', 'barrio',
           'profesionOcupacion', 'procedenciaTipo', 'iglesiaProcedencia', 'lugarProcedencia',
           'discipuladoEstado', 'cargo', 'familiaId', 'rolFamiliar', 'estadoMembresia', 'bautizado',
-          'fechaBautismo', 'fechaIngreso', 'ministerioId', 'notasPastorales', 'createdAt', 'updatedAt'
+          'fechaBautismo', 'fechaIngreso', 'ministerioId', 'notasPastorales',
+          'autorizacionDatos', 'fechaAutorizacionDatos', 'autorizacionAcudienteNombre', 'autorizacionAcudienteDocumento',
+          'createdAt', 'updatedAt'
         ])
         && isValidId(data.ownerUid)
         && isBoundedString(data.codigoMiembro, 1, 40)
         && isBoundedString(data.nombres, 1, 120)
-        && isBoundedString(data.apellidos, 1, 120)
+        && isBoundedString(data.apellidos, 0, 120)
         && data.tipoDocumento in ['CC', 'TI', 'D.EXT', 'RC', 'PAS', 'Otro']
         && isBoundedString(data.documentoIdentidad, 0, 40)
         && isBoundedString(data.fechaNacimiento, 0, 20)
@@ -162,6 +227,7 @@ service cloud.firestore {
         && isBoundedString(data.fechaIngreso, 0, 20)
         && isOptionalId(data.ministerioId)
         && isBoundedString(data.notasPastorales, 0, 1000)
+        && isValidMemberConsentFields(data)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -216,6 +282,34 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAttendanceSession(data) {
+      return data.keys().hasAll([
+          'ownerUid', 'eventoId', 'tituloServicio', 'fecha', 'estado',
+          'totalPresentes', 'totalMiembros', 'totalVisitantes',
+          'guardadoPor', 'observaciones', 'edicionesCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid', 'eventoId', 'tituloServicio', 'fecha', 'estado',
+          'totalPresentes', 'totalMiembros', 'totalVisitantes',
+          'guardadoPor', 'observaciones', 'edicionesCount',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && isValidId(data.eventoId)
+        && isBoundedString(data.tituloServicio, 1, 160)
+        && isBoundedString(data.fecha, 4, 20)
+        && data.estado in ['Guardada']
+        && data.totalPresentes is number && data.totalPresentes >= 0 && data.totalPresentes <= 50000
+        && data.totalMiembros is number && data.totalMiembros >= 0 && data.totalMiembros <= 50000
+        && data.totalVisitantes is number && data.totalVisitantes >= 0 && data.totalVisitantes <= 50000
+        && isBoundedString(data.guardadoPor, 1, 140)
+        && isBoundedString(data.observaciones, 0, 500)
+        && data.edicionesCount is number && data.edicionesCount >= 0 && data.edicionesCount <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidCustomSheet(data) {
       return data.keys().hasAll([
           'ownerUid', 'nombreHoja', 'archivoOrigen', 'columnas',
@@ -248,7 +342,7 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Collection Rules
+    // Collection Rules (Shared Church Workspace — Active Approved Staff Only)
     // =========================================================================
 
     match /admins/{uid} {
@@ -265,216 +359,220 @@ service cloud.firestore {
       allow delete: if isBootstrappedAdmin() && isValidId(uid);
     }
 
+    match /invites/{inviteEmail} {
+      allow get: if isVerifiedUser() && isValidEmailKey(inviteEmail) && (
+        canManageStaff() ||
+        (request.auth.token.email is string && inviteEmail == request.auth.token.email.lower())
+      );
+      allow list: if canManageStaff();
+      allow create: if canManageStaff() && isValidEmailKey(inviteEmail) && isValidInvite(incoming())
+        && incoming().email == inviteEmail
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if canManageStaff() && isValidEmailKey(inviteEmail) && isValidInvite(incoming())
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isVerifiedUser() && isValidEmailKey(inviteEmail) && (
+        canManageStaff() ||
+        (request.auth.token.email is string && inviteEmail == request.auth.token.email.lower())
+      );
+    }
+
     match /staff/{uid} {
-      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
-      allow list: if isVerifiedUser() && (isBootstrappedAdmin() || resource.data.uid == request.auth.uid);
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || canManageStaff());
+      allow list: if canManageStaff();
       allow create: if isVerifiedUser() && isValidId(uid) && isValidStaff(incoming())
         && incoming().uid == uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
-          (isOwner(uid) && incoming().role == 'consulta' && incoming().active == true)
+          canManageStaff() ||
+          (
+            isOwner(uid) &&
+            isBootstrappedAdmin() &&
+            incoming().role == 'pastor' &&
+            incoming().active == true
+          ) ||
+          (
+            isOwner(uid) &&
+            incoming().email == request.auth.token.email.lower() &&
+            incoming().active == true &&
+            hasMatchingInvite(incoming().role)
+          )
         );
       allow update: if isVerifiedUser() && isValidId(uid) && isValidStaff(incoming())
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          isAdmin() ||
+          canManageStaff() ||
           (
             isOwner(uid) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
           )
         );
-      allow delete: if isAdmin() && isValidId(uid);
+      allow delete: if canManageStaff() && isValidId(uid) && uid != request.auth.uid;
     }
 
     match /families/{familyId} {
-      allow get: if isVerifiedUser() && isValidId(familyId) && (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedUser() && (isBootstrappedAdmin() || resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(familyId) && isValidFamily(incoming())
+      allow get: if isActiveStaff() && isValidId(familyId);
+      allow list: if isActiveStaff();
+      allow create: if canWriteRegistry() && isValidId(familyId) && isValidFamily(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && isValidId(familyId) && isValidFamily(incoming())
+      allow update: if canWriteRegistry() && isValidId(familyId) && isValidFamily(incoming())
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            existing().ownerUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'apellidoFamilia', 'direccion', 'ciudad', 'telefonoHogar',
-              'jefeHogarNombre', 'notas', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isVerifiedUser() && isValidId(familyId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'apellidoFamilia', 'direccion', 'ciudad', 'telefonoHogar',
+          'jefeHogarNombre', 'notas', 'updatedAt'
+        ]);
+      allow delete: if canWriteRegistry() && isValidId(familyId);
     }
 
     match /ministries/{ministryId} {
-      allow get: if isVerifiedUser() && isValidId(ministryId) && (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedUser() && (isBootstrappedAdmin() || resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(ministryId) && isValidMinistry(incoming())
+      allow get: if isActiveStaff() && isValidId(ministryId);
+      allow list: if isActiveStaff();
+      allow create: if canWriteRegistry() && isValidId(ministryId) && isValidMinistry(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && isValidId(ministryId) && isValidMinistry(incoming())
+      allow update: if canWriteRegistry() && isValidId(ministryId) && isValidMinistry(incoming())
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            existing().ownerUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'nombre', 'categoria', 'descripcion', 'liderNombre',
-              'diaReunion', 'horario', 'ubicacion', 'activo', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isVerifiedUser() && isValidId(ministryId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nombre', 'categoria', 'descripcion', 'liderNombre',
+          'diaReunion', 'horario', 'ubicacion', 'activo', 'updatedAt'
+        ]);
+      allow delete: if canWriteRegistry() && isValidId(ministryId);
     }
 
     match /members/{memberId} {
-      allow get: if isVerifiedUser() && isValidId(memberId) && (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedUser() && (isBootstrappedAdmin() || resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(memberId) && isValidMember(incoming())
+      allow get: if isActiveStaff() && isValidId(memberId);
+      allow list: if isActiveStaff();
+      allow create: if canWriteRegistry() && isValidId(memberId) && isValidMember(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (incoming().familiaId == '' || ownsDoc('families', incoming().familiaId))
-        && (incoming().ministerioId == '' || ownsDoc('ministries', incoming().ministerioId));
-      allow update: if isVerifiedUser() && isValidId(memberId) && isValidMember(incoming())
+        && (incoming().familiaId == '' || docExistsIn('families', incoming().familiaId))
+        && (incoming().ministerioId == '' || docExistsIn('ministries', incoming().ministerioId));
+      allow update: if canWriteRegistry() && isValidId(memberId) && isValidMember(incoming())
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            existing().ownerUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'codigoMiembro', 'nombres', 'apellidos', 'tipoDocumento', 'documentoIdentidad',
-              'fechaNacimiento', 'genero', 'estadoCivil', 'telefono', 'email',
-              'direccion', 'barrio', 'profesionOcupacion', 'procedenciaTipo',
-              'iglesiaProcedencia', 'lugarProcedencia', 'discipuladoEstado', 'cargo',
-              'familiaId', 'rolFamiliar', 'estadoMembresia',
-              'bautizado', 'fechaBautismo', 'fechaIngreso', 'ministerioId',
-              'notasPastorales', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isVerifiedUser() && isValidId(memberId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'codigoMiembro', 'nombres', 'apellidos', 'tipoDocumento', 'documentoIdentidad',
+          'fechaNacimiento', 'genero', 'estadoCivil', 'telefono', 'email',
+          'direccion', 'barrio', 'profesionOcupacion', 'procedenciaTipo',
+          'iglesiaProcedencia', 'lugarProcedencia', 'discipuladoEstado', 'cargo',
+          'familiaId', 'rolFamiliar', 'estadoMembresia',
+          'bautizado', 'fechaBautismo', 'fechaIngreso', 'ministerioId',
+          'notasPastorales', 'autorizacionDatos', 'fechaAutorizacionDatos',
+          'autorizacionAcudienteNombre', 'autorizacionAcudienteDocumento', 'updatedAt'
+        ]);
+      allow delete: if canWriteRegistry() && isValidId(memberId);
     }
 
     match /events/{eventId} {
-      allow get: if isVerifiedUser() && isValidId(eventId) && (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedUser() && (isBootstrappedAdmin() || resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(eventId) && isValidEvent(incoming())
+      allow get: if isActiveStaff() && isValidId(eventId);
+      allow list: if isActiveStaff();
+      allow create: if canWriteRegistry() && isValidId(eventId) && isValidEvent(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && (incoming().ministerioId == '' || ownsDoc('ministries', incoming().ministerioId));
-      allow update: if isVerifiedUser() && isValidId(eventId) && isValidEvent(incoming())
+        && (incoming().ministerioId == '' || docExistsIn('ministries', incoming().ministerioId));
+      allow update: if canWriteRegistry() && isValidId(eventId) && isValidEvent(incoming())
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            existing().ownerUid == request.auth.uid &&
-            !(existing().estado in ['Finalizado', 'Cancelado']) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'titulo', 'tipo', 'fecha', 'horaInicio', 'horaFin',
-              'ubicacion', 'responsableNombre', 'ministerioId',
-              'estado', 'capacidadEsperada', 'descripcion', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isVerifiedUser() && isValidId(eventId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'titulo', 'tipo', 'fecha', 'horaInicio', 'horaFin',
+          'ubicacion', 'responsableNombre', 'ministerioId',
+          'estado', 'capacidadEsperada', 'descripcion', 'updatedAt'
+        ]);
+      allow delete: if canWriteRegistry() && isValidId(eventId);
     }
 
     match /attendances/{attendanceId} {
-      allow get: if isVerifiedUser() && isValidId(attendanceId) && (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedUser() && (isBootstrappedAdmin() || resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(attendanceId) && isValidAttendance(incoming())
+      allow get: if isActiveStaff() && isValidId(attendanceId);
+      allow list: if isActiveStaff();
+      allow create: if canTakeAttendance() && isValidId(attendanceId) && isValidAttendance(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && ownsDoc('events', incoming().eventoId)
-        && (incoming().miembroId == '' || ownsDoc('members', incoming().miembroId));
-      allow update: if isVerifiedUser() && isValidId(attendanceId) && isValidAttendance(incoming())
+        && (isFixedWeeklyService(incoming().eventoId) || docExistsIn('events', incoming().eventoId))
+        && (incoming().miembroId == '' || docExistsIn('members', incoming().miembroId));
+      allow update: if canWriteRegistry() && isValidId(attendanceId) && isValidAttendance(incoming())
         && incoming().ownerUid == existing().ownerUid
         && incoming().eventoId == existing().eventoId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            existing().ownerUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'miembroId', 'nombreAsistente', 'fecha', 'tipoAsistente',
-              'presente', 'observaciones', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isVerifiedUser() && isValidId(attendanceId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'miembroId', 'nombreAsistente', 'fecha', 'tipoAsistente',
+          'presente', 'observaciones', 'updatedAt'
+        ]);
+      allow delete: if canWriteRegistry() && isValidId(attendanceId);
+    }
+
+    match /attendanceSessions/{sessionId} {
+      allow get: if isActiveStaff() && isValidId(sessionId);
+      allow list: if isActiveStaff();
+      allow create: if canTakeAttendance() && isValidId(sessionId) && isValidAttendanceSession(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isFixedWeeklyService(incoming().eventoId) || docExistsIn('events', incoming().eventoId));
+      allow update: if canWriteRegistry() && isValidId(sessionId) && isValidAttendanceSession(incoming())
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().eventoId == existing().eventoId
+        && incoming().fecha == existing().fecha
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'tituloServicio', 'estado', 'totalPresentes', 'totalMiembros',
+          'totalVisitantes', 'guardadoPor', 'observaciones', 'edicionesCount', 'updatedAt'
+        ]);
+      allow delete: if canWriteRegistry() && isValidId(sessionId);
     }
 
     match /customSheets/{sheetId} {
-      allow get: if isVerifiedUser() && isValidId(sheetId) && (isAdmin() || existing().ownerUid == request.auth.uid);
-      allow list: if isVerifiedUser() && (isBootstrappedAdmin() || resource.data.ownerUid == request.auth.uid);
-      allow create: if isVerifiedUser() && isValidId(sheetId) && isValidCustomSheet(incoming())
+      allow get: if isActiveStaff() && isValidId(sheetId);
+      allow list: if isActiveStaff();
+      allow create: if canWriteRegistry() && isValidId(sheetId) && isValidCustomSheet(incoming())
         && incoming().ownerUid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
-      allow update: if isVerifiedUser() && isValidId(sheetId) && isValidCustomSheet(incoming())
+      allow update: if canWriteRegistry() && isValidId(sheetId) && isValidCustomSheet(incoming())
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (
-          isAdmin() ||
-          (
-            existing().ownerUid == request.auth.uid &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'nombreHoja', 'archivoOrigen', 'columnas', 'totalFilas', 'updatedAt'
-            ])
-          )
-        );
-      allow delete: if isVerifiedUser() && isValidId(sheetId) && (isAdmin() || existing().ownerUid == request.auth.uid);
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nombreHoja', 'archivoOrigen', 'columnas', 'totalFilas', 'updatedAt'
+        ]);
+      allow delete: if canWriteRegistry() && isValidId(sheetId);
 
       match /rows/{rowId} {
-        allow get: if isVerifiedUser() && isValidId(sheetId) && isValidId(rowId) && (
-          isAdmin() ||
-          get(/databases/$(database)/documents/customSheets/$(sheetId)).data.ownerUid == request.auth.uid
-        );
-        allow list: if isVerifiedUser() && (isBootstrappedAdmin() || resource.data.ownerUid == request.auth.uid);
-        allow create: if isVerifiedUser() && isValidId(sheetId) && isValidId(rowId)
+        allow get: if isActiveStaff() && isValidId(sheetId) && isValidId(rowId);
+        allow list: if isActiveStaff() && isValidId(sheetId);
+        allow create: if canWriteRegistry() && isValidId(sheetId) && isValidId(rowId)
           && isValidCustomSheetRow(incoming())
           && incoming().sheetId == sheetId
           && incoming().ownerUid == request.auth.uid
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
-          && ownsDoc('customSheets', sheetId);
-        allow update: if isVerifiedUser() && isValidId(sheetId) && isValidId(rowId)
+          && docExistsIn('customSheets', sheetId);
+        allow update: if canWriteRegistry() && isValidId(sheetId) && isValidId(rowId)
           && isValidCustomSheetRow(incoming())
           && incoming().sheetId == existing().sheetId
           && incoming().ownerUid == existing().ownerUid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && (
-            isAdmin() ||
-            (
-              ownsDoc('customSheets', sheetId) &&
-              incoming().diff(existing()).affectedKeys().hasOnly(['rowIndex', 'values', 'updatedAt'])
-            )
-          );
-        allow delete: if isVerifiedUser() && isValidId(sheetId) && isValidId(rowId) && (
-          isAdmin() ||
-          ownsDoc('customSheets', sheetId)
-        );
+          && incoming().diff(existing()).affectedKeys().hasOnly(['rowIndex', 'values', 'updatedAt']);
+        allow delete: if canWriteRegistry() && isValidId(sheetId) && isValidId(rowId);
       }
     }
   }

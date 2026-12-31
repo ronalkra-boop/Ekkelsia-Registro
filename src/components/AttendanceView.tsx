@@ -1,50 +1,219 @@
-import React, { useMemo, useState } from 'react';
-import { Check, Plus, Search, Trash2, UserPlus } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, Calendar, Check, Lock } from 'lucide-react';
 import { useChurchStore } from '../context/ChurchStoreContext';
-import type { AttendeeType } from '../types/church';
-import { validateAttendanceInput } from '../utils/validation';
+import type { AttendanceSession, AttendeeType } from '../types/church';
+import { generateSafeId, validateAttendanceInput } from '../utils/validation';
+import {
+  FIXED_WEEKLY_SERVICES,
+  formatServiceDateSpanish,
+  getFixedWeeklyServiceById,
+  getMostRecentWeekdayDate,
+  getRecentServiceDates,
+  isFixedWeeklyServiceId,
+  type FixedWeeklyService,
+} from '../utils/weeklyServices';
+import {
+  computeSavedAttendanceStats,
+  makeAttendanceSessionId,
+  sortAttendanceSessions,
+  summarizeAttendanceDraft,
+  type DraftVisitor,
+} from '../utils/attendanceSessions';
+import { AttendanceHistoryTab, type HistoryFilter } from './attendance/AttendanceHistoryTab';
+import { AttendanceLockedPanel } from './attendance/AttendanceLockedPanel';
+import { AttendanceTakePanel } from './attendance/AttendanceTakePanel';
+import { AttendanceDetailModal } from './attendance/AttendanceDetailModal';
 
 interface AttendanceViewProps {
   initialEventId?: string;
 }
 
-export function AttendanceView({ initialEventId }: AttendanceViewProps) {
-  const { events, members, attendances, toggleMemberAttendance, saveAttendance, deleteAttendance } =
-    useChurchStore();
+type AttendanceViewMode = 'take' | 'history';
+type AttendanceScope = 'fixed' | 'scheduled';
 
-  const sortedEvents = useMemo(() => [...events].sort((a, b) => b.fecha.localeCompare(a.fecha)), [events]);
-  const [selectedEventId, setSelectedEventId] = useState<string>(
-    initialEventId || sortedEvents[0]?.id || ''
+export function AttendanceView({ initialEventId }: AttendanceViewProps) {
+  const {
+    events,
+    members,
+    attendances,
+    attendanceSessions,
+    isCloudMode,
+    capabilities,
+    commitAttendanceSession,
+  } = useChurchStore();
+
+  const canTakeAttendance = capabilities.canTakeAttendance;
+  const canUnlockAttendance = capabilities.canUnlockAttendance;
+
+  const sortedEvents = useMemo(
+    () => [...events].sort((a, b) => b.fecha.localeCompare(a.fecha)),
+    [events]
   );
+
+  const initialScope: AttendanceScope =
+    initialEventId && !isFixedWeeklyServiceId(initialEventId) ? 'scheduled' : 'fixed';
+
+  const initialFixedId: FixedWeeklyService['id'] =
+    initialEventId && isFixedWeeklyServiceId(initialEventId)
+      ? (initialEventId as FixedWeeklyService['id'])
+      : 'svc_escuela_dominical';
+
+  const [viewMode, setViewMode] = useState<AttendanceViewMode>('take');
+  const [scope, setScope] = useState<AttendanceScope>(initialScope);
+  const [selectedFixedId, setSelectedFixedId] = useState<FixedWeeklyService['id']>(initialFixedId);
+  const [selectedSessionDate, setSelectedSessionDate] = useState<string>(() => {
+    const svc = getFixedWeeklyServiceById(initialFixedId) ?? FIXED_WEEKLY_SERVICES[0];
+    return getMostRecentWeekdayDate(svc.diaSemana);
+  });
+  const [selectedScheduledEventId, setSelectedScheduledEventId] = useState<string>(
+    initialScope === 'scheduled' && initialEventId ? initialEventId : sortedEvents[0]?.id || ''
+  );
+
+  // Local draft state (nothing mutates the database or stats until user clicks Save)
+  const [draftMemberIds, setDraftMemberIds] = useState<Set<string>>(() => new Set());
+  const [draftVisitors, setDraftVisitors] = useState<DraftVisitor[]>([]);
+  const [sessionNotes, setSessionNotes] = useState('');
+  const [isUnlockedForCorrection, setIsUnlockedForCorrection] = useState(false);
+  const [confirmUnlockOpen, setConfirmUnlockOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+
+  // Search & visitor form state
   const [memberSearch, setMemberSearch] = useState('');
+  const [lockedSearch, setLockedSearch] = useState('');
   const [visitorName, setVisitorName] = useState('');
   const [visitorType, setVisitorType] = useState<AttendeeType>('Primera Vez');
   const [visitorNotes, setVisitorNotes] = useState('');
   const [visitorError, setVisitorError] = useState('');
 
-  React.useEffect(() => {
-    if (initialEventId) {
-      setSelectedEventId(initialEventId);
+  // History view state
+  const [historyFilter, setHistoryFilter] = useState<HistoryFilter>('todos');
+  const [detailSession, setDetailSession] = useState<AttendanceSession | null>(null);
+  const pendingUnlockConfirmRef = useRef(false);
+
+  useEffect(() => {
+    if (!initialEventId) {
+      setScope('fixed');
+      return;
+    }
+    setViewMode('take');
+    if (isFixedWeeklyServiceId(initialEventId)) {
+      const fixedId = initialEventId as FixedWeeklyService['id'];
+      const svc = getFixedWeeklyServiceById(fixedId) ?? FIXED_WEEKLY_SERVICES[0];
+      setScope('fixed');
+      setSelectedFixedId(fixedId);
+      setSelectedSessionDate(getMostRecentWeekdayDate(svc.diaSemana));
+    } else {
+      setScope('scheduled');
+      setSelectedScheduledEventId(initialEventId);
     }
   }, [initialEventId]);
 
-  const activeEvent = useMemo(
-    () => events.find((e) => e.id === selectedEventId) ?? sortedEvents[0] ?? null,
-    [events, selectedEventId, sortedEvents]
+  const activeFixedService = useMemo(
+    () => getFixedWeeklyServiceById(selectedFixedId) ?? FIXED_WEEKLY_SERVICES[0],
+    [selectedFixedId]
   );
 
-  const eventAttendances = useMemo(
-    () => (activeEvent ? attendances.filter((a) => a.eventoId === activeEvent.id) : []),
-    [activeEvent, attendances]
+  const recentDatesForFixed = useMemo(() => {
+    const baseDates = getRecentServiceDates(activeFixedService.diaSemana, 8);
+    if (selectedSessionDate && !baseDates.includes(selectedSessionDate)) {
+      return [selectedSessionDate, ...baseDates];
+    }
+    return baseDates;
+  }, [activeFixedService.diaSemana, selectedSessionDate]);
+
+  const activeScheduledEvent = useMemo(
+    () => events.find((e) => e.id === selectedScheduledEventId) ?? sortedEvents[0] ?? null,
+    [events, selectedScheduledEventId, sortedEvents]
   );
 
-  const presentMemberIds = useMemo(
-    () => new Set(eventAttendances.filter((a) => a.presente && a.miembroId).map((a) => a.miembroId)),
-    [eventAttendances]
+  const activeTarget = useMemo(() => {
+    if (scope === 'fixed') {
+      return {
+        id: activeFixedService.id,
+        titulo: activeFixedService.titulo,
+        fecha: selectedSessionDate,
+        capacidadEsperada: activeFixedService.capacidadEsperada,
+      };
+    }
+    if (!activeScheduledEvent) return null;
+    return {
+      id: activeScheduledEvent.id,
+      titulo: activeScheduledEvent.titulo,
+      fecha: activeScheduledEvent.fecha,
+      capacidadEsperada: activeScheduledEvent.capacidadEsperada,
+    };
+  }, [scope, activeFixedService, selectedSessionDate, activeScheduledEvent]);
+
+  const activeSessionId = useMemo(
+    () => (activeTarget ? makeAttendanceSessionId(activeTarget.id, activeTarget.fecha) : ''),
+    [activeTarget]
   );
 
-  const presentCount = eventAttendances.filter((a) => a.presente).length;
-  const visitorRecords = eventAttendances.filter((a) => !a.miembroId && a.presente);
+  const savedSession = useMemo(
+    () => attendanceSessions.find((s) => s.id === activeSessionId) ?? null,
+    [attendanceSessions, activeSessionId]
+  );
+
+  const savedSessionRecords = useMemo(() => {
+    if (!activeTarget) return [];
+    return attendances.filter(
+      (a) => a.eventoId === activeTarget.id && a.fecha === activeTarget.fecha && a.presente
+    );
+  }, [activeTarget, attendances]);
+
+  useEffect(() => {
+    setIsUnlockedForCorrection(false);
+    setConfirmUnlockOpen(pendingUnlockConfirmRef.current && canUnlockAttendance);
+    pendingUnlockConfirmRef.current = false;
+    setSaveError('');
+    setVisitorError('');
+    setLockedSearch('');
+
+    if (!activeTarget) {
+      setDraftMemberIds(new Set());
+      setDraftVisitors([]);
+      setSessionNotes('');
+      return;
+    }
+
+    const existing = attendanceSessions.find(
+      (s) => s.id === makeAttendanceSessionId(activeTarget.id, activeTarget.fecha)
+    );
+    if (existing) {
+      setSessionNotes(existing.observaciones || '');
+    } else {
+      setDraftMemberIds(new Set());
+      setDraftVisitors([]);
+      setSessionNotes('');
+    }
+  }, [activeTarget?.id, activeTarget?.fecha, canUnlockAttendance]);
+
+  const isLockedView = Boolean(savedSession && !isUnlockedForCorrection);
+
+  const memberById = useMemo(() => new Map(members.map((m) => [m.id, m])), [members]);
+
+  const draftPresentMembers = useMemo(
+    () =>
+      Array.from(draftMemberIds)
+        .map((id) => memberById.get(id))
+        .filter((m): m is NonNullable<typeof m> => Boolean(m)),
+    [draftMemberIds, memberById]
+  );
+
+  const draftSummary = useMemo(
+    () => summarizeAttendanceDraft(draftPresentMembers, draftVisitors),
+    [draftPresentMembers, draftVisitors]
+  );
+
+  const displayedPresentCount = isLockedView
+    ? savedSession?.totalPresentes ?? savedSessionRecords.length
+    : draftSummary.totalPresentes;
+
+  const displayedVisitorsCount = isLockedView
+    ? savedSession?.totalVisitantes ??
+      savedSessionRecords.filter((r) => r.tipoAsistente !== 'Miembro').length
+    : draftSummary.totalVisitantes;
 
   const filteredMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
@@ -56,239 +225,486 @@ export function AttendanceView({ initialEventId }: AttendanceViewProps) {
     );
   }, [members, memberSearch]);
 
-  const handleAddVisitor = async (e: React.FormEvent) => {
+  const filteredLockedRecords = useMemo(() => {
+    const q = lockedSearch.trim().toLowerCase();
+    const sorted = [...savedSessionRecords].sort((a, b) =>
+      a.nombreAsistente.localeCompare(b.nombreAsistente, 'es')
+    );
+    if (!q) return sorted;
+    return sorted.filter(
+      (rec) =>
+        rec.nombreAsistente.toLowerCase().includes(q) ||
+        rec.tipoAsistente.toLowerCase().includes(q)
+    );
+  }, [savedSessionRecords, lockedSearch]);
+
+  const sortedSavedSessions = useMemo(
+    () => sortAttendanceSessions(attendanceSessions),
+    [attendanceSessions]
+  );
+
+  const savedStats = useMemo(
+    () => computeSavedAttendanceStats(attendanceSessions),
+    [attendanceSessions]
+  );
+
+  const filteredHistorySessions = useMemo(() => {
+    if (historyFilter === 'todos') return sortedSavedSessions;
+    if (historyFilter === 'especiales') {
+      return sortedSavedSessions.filter((s) => !isFixedWeeklyServiceId(s.eventoId));
+    }
+    return sortedSavedSessions.filter((s) => s.eventoId === historyFilter);
+  }, [sortedSavedSessions, historyFilter]);
+
+  const detailSessionAttendees = useMemo(() => {
+    if (!detailSession) return [];
+    return attendances
+      .filter(
+        (a) =>
+          a.eventoId === detailSession.eventoId &&
+          a.fecha === detailSession.fecha &&
+          a.presente
+      )
+      .sort((a, b) => a.nombreAsistente.localeCompare(b.nombreAsistente, 'es'));
+  }, [detailSession, attendances]);
+
+  const handleSelectFixedService = (svc: FixedWeeklyService) => {
+    setSelectedFixedId(svc.id);
+    setSelectedSessionDate(getMostRecentWeekdayDate(svc.diaSemana));
+  };
+
+  const handleToggleDraftMember = (memberId: string) => {
+    if (isLockedView || !canTakeAttendance) return;
+    setSaveError('');
+    setDraftMemberIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(memberId)) next.delete(memberId);
+      else next.add(memberId);
+      return next;
+    });
+  };
+
+  const handleAddDraftVisitor = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeEvent) return;
-    const payload = {
-      eventoId: activeEvent.id,
-      miembroId: '',
+    if (!activeTarget || isLockedView || !canTakeAttendance) return;
+    const errs = validateAttendanceInput({
+      eventoId: activeTarget.id,
       nombreAsistente: visitorName,
-      fecha: activeEvent.fecha,
-      tipoAsistente: visitorType,
-      presente: true,
-      observaciones: visitorNotes,
-    };
-    const errs = validateAttendanceInput(payload);
+      fecha: activeTarget.fecha,
+    });
     if (Object.keys(errs).length > 0) {
-      setVisitorError(errs.nombreAsistente || errs.eventoId || 'Completa los campos requeridos.');
+      setVisitorError(errs.nombreAsistente || 'Ingresa el nombre completo del visitante.');
       return;
     }
     setVisitorError('');
-    await saveAttendance(payload);
+    setSaveError('');
+    setDraftVisitors((prev) => [
+      {
+        id: generateSafeId('vis'),
+        nombreAsistente: visitorName.trim(),
+        tipoAsistente: visitorType,
+        observaciones: visitorNotes.trim(),
+      },
+      ...prev,
+    ]);
     setVisitorName('');
     setVisitorNotes('');
   };
 
+  const handleRemoveDraftVisitor = (id: string) => {
+    if (isLockedView || !canTakeAttendance) return;
+    setDraftVisitors((prev) => prev.filter((v) => v.id !== id));
+  };
+
+  const handleClearDraft = () => {
+    setDraftMemberIds(new Set());
+    setDraftVisitors([]);
+    setSessionNotes('');
+    setSaveError('');
+  };
+
+  const handleConfirmUnlockForCorrection = () => {
+    if (!canUnlockAttendance) return;
+    const memberIds = new Set(
+      savedSessionRecords.filter((r) => r.miembroId).map((r) => r.miembroId)
+    );
+    const visitors: DraftVisitor[] = savedSessionRecords
+      .filter((r) => !r.miembroId)
+      .map((r) => ({
+        id: r.id,
+        nombreAsistente: r.nombreAsistente,
+        tipoAsistente: r.tipoAsistente,
+        observaciones: r.observaciones,
+      }));
+    setDraftMemberIds(memberIds);
+    setDraftVisitors(visitors);
+    setSessionNotes(savedSession?.observaciones ?? '');
+    setConfirmUnlockOpen(false);
+    setIsUnlockedForCorrection(true);
+    setSaveError('');
+  };
+
+  const handleCancelCorrection = () => {
+    setIsUnlockedForCorrection(false);
+    setConfirmUnlockOpen(false);
+    setSaveError('');
+  };
+
+  const handleCommitSession = async () => {
+    if (!activeTarget || isSaving || !canTakeAttendance) return;
+    if (draftSummary.totalPresentes === 0) {
+      setSaveError(
+        'Marca al menos un miembro presente o agrega un visitante antes de guardar la asistencia.'
+      );
+      return;
+    }
+    setSaveError('');
+    setIsSaving(true);
+    try {
+      await commitAttendanceSession({
+        eventoId: activeTarget.id,
+        tituloServicio: activeTarget.titulo,
+        fecha: activeTarget.fecha,
+        presentMembers: draftPresentMembers,
+        visitors: draftVisitors,
+        observaciones: sessionNotes.trim(),
+        isCorrection: Boolean(savedSession),
+      });
+      setIsUnlockedForCorrection(false);
+      setConfirmUnlockOpen(false);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleRequestCorrectionFromHistory = (session: AttendanceSession) => {
+    if (!canUnlockAttendance) return;
+    setDetailSession(null);
+    const sameTarget =
+      activeTarget?.id === session.eventoId && activeTarget?.fecha === session.fecha;
+    if (sameTarget) {
+      setViewMode('take');
+      setConfirmUnlockOpen(true);
+      return;
+    }
+    pendingUnlockConfirmRef.current = true;
+    if (isFixedWeeklyServiceId(session.eventoId)) {
+      setScope('fixed');
+      setSelectedFixedId(session.eventoId as FixedWeeklyService['id']);
+      setSelectedSessionDate(session.fecha);
+    } else {
+      setScope('scheduled');
+      setSelectedScheduledEventId(session.eventoId);
+    }
+    setViewMode('take');
+  };
+
   return (
     <div className="space-y-6">
-      {/* Event Selector Header */}
-      <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div className="flex-1 max-w-xl">
-          <label htmlFor="att-event-select" className="block text-xs font-medium text-slate-600 mb-1.5">
-            Seleccionar culto o evento para tomar lista
-          </label>
-          <select
-            id="att-event-select"
-            value={activeEvent?.id ?? ''}
-            onChange={(e) => setSelectedEventId(e.target.value)}
-            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-800"
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div
+          className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start"
+          role="tablist"
+          aria-label="Secciones de asistencia"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'take'}
+            onClick={() => setViewMode('take')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              viewMode === 'take'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
           >
-            {sortedEvents.map((ev) => (
-              <option key={ev.id} value={ev.id}>
-                {ev.fecha} — {ev.titulo} ({ev.estado})
-              </option>
-            ))}
-          </select>
+            <Check className="w-3.5 h-3.5" />
+            Tomar asistencia
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'history'}
+            onClick={() => setViewMode('history')}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              viewMode === 'history'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Archive className="w-3.5 h-3.5" />
+            Historial guardado ({attendanceSessions.length})
+          </button>
         </div>
 
-        {activeEvent && (
-          <div className="flex items-center gap-6 text-sm shrink-0">
-            <div>
-              <p className="text-xs text-slate-500">Presentes</p>
-              <p className="text-2xl font-semibold font-mono text-slate-900 tabular-nums" data-testid="attendance-present-count">
-                {presentCount}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500">Visitantes</p>
-              <p className="text-2xl font-semibold font-mono text-blue-900 tabular-nums">
-                {eventAttendances.filter((a) => a.presente && a.tipoAsistente !== 'Miembro').length}
-              </p>
-            </div>
-            <div>
-              <p className="text-xs text-slate-500">Aforo esperado</p>
-              <p className="text-2xl font-semibold font-mono text-slate-500 tabular-nums">
-                {activeEvent.capacidadEsperada}
-              </p>
-            </div>
-          </div>
-        )}
+        <p className="text-xs text-slate-500">
+          {isCloudMode
+            ? 'Al guardar, el acta queda resguardada en la base de datos en la nube.'
+            : 'Al guardar, el acta queda resguardada en este dispositivo. Conecta Google para sincronizar en la nube.'}
+        </p>
       </div>
 
-      {!activeEvent ? (
-        <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-500">
-          Programa primero un culto o evento para comenzar a registrar asistencia.
-        </div>
+      {viewMode === 'history' ? (
+        <AttendanceHistoryTab
+          savedStats={savedStats}
+          historyFilter={historyFilter}
+          onChangeFilter={setHistoryFilter}
+          totalSessionsCount={attendanceSessions.length}
+          filteredHistorySessions={filteredHistorySessions}
+          onGoToTakeAttendance={() => setViewMode('take')}
+          onViewDetail={setDetailSession}
+        />
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Quick Member Check-in List */}
-          <section className="lg:col-span-7 bg-white border border-slate-200 rounded-lg overflow-hidden">
-            <div className="px-5 py-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-slate-900">Lista rápida de miembros</h2>
-                <p className="text-xs text-slate-500">Haz clic para marcar o desmarcar presencia</p>
-              </div>
-              <div className="relative w-full sm:w-56">
-                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                <label htmlFor="att-member-search" className="sr-only">
-                  Filtrar lista de miembros
-                </label>
-                <input
-                  id="att-member-search"
-                  type="search"
-                  value={memberSearch}
-                  onChange={(e) => setMemberSearch(e.target.value)}
-                  placeholder="Filtrar miembro..."
-                  className="w-full pl-8 pr-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
-                />
-              </div>
-            </div>
-
-            <div className="divide-y divide-slate-100 max-h-[520px] overflow-y-auto">
-              {filteredMembers.map((member) => {
-                const isPresent = presentMemberIds.has(member.id);
-                const fullName = `${member.nombres} ${member.apellidos}`;
-                return (
-                  <div
-                    key={member.id}
-                    className="px-5 py-3 flex items-center justify-between gap-3 hover:bg-slate-50/75"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-medium text-slate-900 truncate">{fullName}</p>
-                      <p className="text-xs text-slate-500">
-                        <span className="font-mono tabular-nums">{member.codigoMiembro}</span>
-                        <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-                        <span>{member.estadoMembresia}</span>
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => void toggleMemberAttendance(activeEvent.id, member, activeEvent.fecha)}
-                      aria-pressed={isPresent}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                        isPresent
-                          ? 'bg-emerald-700 text-white hover:bg-emerald-800'
-                          : 'bg-white text-slate-700 border border-slate-300 hover:bg-slate-50'
-                      }`}
-                    >
-                      {isPresent && <Check className="w-3.5 h-3.5" />}
-                      {isPresent ? 'Presente' : 'Marcar presente'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* Visitor Registration + Recorded Visitors */}
-          <section className="lg:col-span-5 space-y-5">
-            <div className="bg-white border border-slate-200 rounded-lg p-5">
-              <div className="flex items-center gap-2 mb-3">
-                <UserPlus className="w-4 h-4 text-blue-900" />
-                <h2 className="text-sm font-semibold text-slate-900">Registrar visitante / invitado</h2>
-              </div>
-              <form onSubmit={handleAddVisitor} className="space-y-3" noValidate>
-                <div>
-                  <label htmlFor="vis-name" className="block text-xs font-medium text-slate-700 mb-1">
-                    Nombre completo del visitante *
-                  </label>
-                  <input
-                    id="vis-name"
-                    type="text"
-                    value={visitorName}
-                    onChange={(e) => setVisitorName(e.target.value)}
-                    placeholder="Ej. Marcos Villanueva"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                  />
-                  {visitorError && <p className="mt-1 text-xs text-rose-700">{visitorError}</p>}
-                </div>
-
-                <div>
-                  <label htmlFor="vis-type" className="block text-xs font-medium text-slate-700 mb-1">
-                    Tipo de asistente
-                  </label>
-                  <select
-                    id="vis-type"
-                    value={visitorType}
-                    onChange={(e) => setVisitorType(e.target.value as AttendeeType)}
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md bg-white"
-                  >
-                    <option value="Primera Vez">Primera Vez</option>
-                    <option value="Visitante">Visitante frecuente</option>
-                  </select>
-                </div>
-
-                <div>
-                  <label htmlFor="vis-notes" className="block text-xs font-medium text-slate-700 mb-1">
-                    Teléfono u observaciones de seguimiento
-                  </label>
-                  <input
-                    id="vis-notes"
-                    type="text"
-                    value={visitorNotes}
-                    onChange={(e) => setVisitorNotes(e.target.value)}
-                    placeholder="Ej. Invitado por familia Paredes, llamar el lunes"
-                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-                  />
-                </div>
-
+        <>
+          {/* Selector de Cultos Semanales Fijos o Eventos Programados aparte */}
+          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div
+                className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start"
+                role="tablist"
+                aria-label="Tipo de registro de asistencia"
+              >
                 <button
-                  type="submit"
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md"
+                  type="button"
+                  role="tab"
+                  aria-selected={scope === 'fixed'}
+                  onClick={() => setScope('fixed')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    scope === 'fixed'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
                 >
-                  <Plus className="w-3.5 h-3.5" />
-                  Registrar visitante
+                  Cultos semanales fijos
                 </button>
-              </form>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
-              <div className="px-5 py-3 border-b border-slate-200 flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-slate-900">
-                  Visitantes registrados en este evento ({visitorRecords.length})
-                </h3>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={scope === 'scheduled'}
+                  onClick={() => setScope('scheduled')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    scope === 'scheduled'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Eventos programados ({sortedEvents.length})
+                </button>
               </div>
-              {visitorRecords.length === 0 ? (
-                <p className="p-5 text-xs text-slate-500">
-                  Aún no se han registrado visitantes sin ficha en este evento.
-                </p>
-              ) : (
-                <ul className="divide-y divide-slate-100">
-                  {visitorRecords.map((rec) => (
-                    <li key={rec.id} className="px-5 py-3 flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-sm font-medium text-slate-900">{rec.nombreAsistente}</p>
-                        <p className="text-xs text-slate-500">
-                          <span className="text-amber-700 font-medium">{rec.tipoAsistente}</span>
-                          {rec.observaciones ? ` · ${rec.observaciones}` : ''}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => void deleteAttendance(rec.id)}
-                        aria-label={`Eliminar asistencia de ${rec.nombreAsistente}`}
-                        className="p-1 text-slate-400 hover:text-rose-700 rounded"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
+
+              {activeTarget && (
+                <div className="flex items-center gap-6 text-sm shrink-0">
+                  <div>
+                    <p className="text-xs text-slate-500">Presentes</p>
+                    <p
+                      className="text-2xl font-semibold font-mono text-slate-900 tabular-nums"
+                      data-testid="attendance-present-count"
+                    >
+                      {displayedPresentCount}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Visitantes</p>
+                    <p className="text-2xl font-semibold font-mono text-blue-900 tabular-nums">
+                      {displayedVisitorsCount}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-500">Aforo esperado</p>
+                    <p className="text-2xl font-semibold font-mono text-slate-500 tabular-nums">
+                      {activeTarget.capacidadEsperada}
+                    </p>
+                  </div>
+                </div>
               )}
             </div>
-          </section>
-        </div>
+
+            {scope === 'fixed' ? (
+              <div className="space-y-3 pt-1">
+                <div
+                  className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+                  role="group"
+                  aria-label="Seleccionar culto fijo semanal"
+                >
+                  {FIXED_WEEKLY_SERVICES.map((svc) => {
+                    const isSelected = selectedFixedId === svc.id;
+                    const defaultDate = getMostRecentWeekdayDate(svc.diaSemana);
+                    const dateToCheck = isSelected ? selectedSessionDate : defaultDate;
+                    const sessionForDate = attendanceSessions.find(
+                      (s) => s.id === makeAttendanceSessionId(svc.id, dateToCheck)
+                    );
+
+                    return (
+                      <button
+                        key={svc.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        onClick={() => handleSelectFixedService(svc)}
+                        className={`text-left rounded-lg border p-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-800/30 ${
+                          isSelected
+                            ? 'bg-blue-50/70 border-blue-900 ring-1 ring-blue-900/15'
+                            : 'bg-white border-slate-200 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-blue-900">
+                            {svc.frecuenciaLabel} · {svc.horaLabel}
+                          </span>
+                          {sessionForDate ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                              <Lock className="w-3 h-3" />
+                              Guardada
+                            </span>
+                          ) : isSelected ? (
+                            <span className="text-[11px] font-medium text-blue-900">
+                              Seleccionado
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="text-base font-semibold text-slate-900 mt-1">{svc.titulo}</p>
+                        <p className="text-xs text-slate-500 mt-1 tabular-nums">
+                          {formatServiceDateSpanish(dateToCheck)} ·{' '}
+                          {sessionForDate ? (
+                            <span className="font-medium text-slate-700">
+                              {sessionForDate.totalPresentes} presentes (resguardada)
+                            </span>
+                          ) : (
+                            <span>Sin guardar aún</span>
+                          )}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+                  <div className="flex items-center gap-2 text-xs text-slate-600">
+                    <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>
+                      Sesión activa:{' '}
+                      <strong className="text-slate-900">
+                        {activeFixedService.titulo} ({formatServiceDateSpanish(selectedSessionDate)})
+                      </strong>
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto">
+                    <label
+                      htmlFor="att-fixed-date"
+                      className="text-xs text-slate-500 whitespace-nowrap shrink-0"
+                    >
+                      Cambiar fecha:
+                    </label>
+                    <select
+                      id="att-fixed-date"
+                      value={selectedSessionDate}
+                      onChange={(e) => setSelectedSessionDate(e.target.value)}
+                      className="min-w-0 flex-1 sm:flex-initial max-w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-slate-300 rounded-md text-slate-700 tabular-nums truncate"
+                    >
+                      {recentDatesForFixed.map((iso, idx) => {
+                        const isSaved = attendanceSessions.some(
+                          (s) => s.id === makeAttendanceSessionId(activeFixedService.id, iso)
+                        );
+                        return (
+                          <option key={iso} value={iso}>
+                            {formatServiceDateSpanish(iso)}
+                            {idx === 0 ? ' (Reciente)' : ''}
+                            {isSaved ? ' · Guardada' : ''}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="pt-1 max-w-xl">
+                <label
+                  htmlFor="att-event-select"
+                  className="block text-xs font-medium text-slate-600 mb-1.5"
+                >
+                  Seleccionar evento especial programado
+                </label>
+                {sortedEvents.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    No hay eventos especiales programados. Puedes crear uno desde el módulo de Cultos y Eventos.
+                  </p>
+                ) : (
+                  <select
+                    id="att-event-select"
+                    value={activeScheduledEvent?.id ?? ''}
+                    onChange={(e) => setSelectedScheduledEventId(e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-md focus:outline-none focus:border-blue-800"
+                  >
+                    {sortedEvents.map((ev) => (
+                      <option key={ev.id} value={ev.id}>
+                        {ev.fecha} — {ev.titulo} ({ev.estado})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+          </div>
+
+          {!activeTarget ? (
+            <div className="bg-white border border-slate-200 rounded-lg p-8 text-center text-sm text-slate-500">
+              No hay eventos especiales programados. Cambia a «Cultos semanales fijos» para tomar asistencia de Escuela Dominical o Culto de Oración.
+            </div>
+          ) : isLockedView && savedSession ? (
+            <AttendanceLockedPanel
+              savedSession={savedSession}
+              savedSessionRecordsCount={savedSessionRecords.length}
+              filteredLockedRecords={filteredLockedRecords}
+              lockedSearch={lockedSearch}
+              onSearchChange={setLockedSearch}
+              canUnlock={canUnlockAttendance}
+              confirmUnlockOpen={confirmUnlockOpen}
+              onRequestUnlock={() => setConfirmUnlockOpen(true)}
+              onCancelUnlock={() => setConfirmUnlockOpen(false)}
+              onConfirmUnlock={handleConfirmUnlockForCorrection}
+              onViewHistory={() => setViewMode('history')}
+            />
+          ) : (
+            <AttendanceTakePanel
+              activeTargetTitle={activeTarget.titulo}
+              canTakeAttendance={canTakeAttendance}
+              isUnlockedForCorrection={isUnlockedForCorrection}
+              isSaving={isSaving}
+              totalPresentes={draftSummary.totalPresentes}
+              sessionNotes={sessionNotes}
+              onSessionNotesChange={setSessionNotes}
+              saveError={saveError}
+              onCommitSession={() => void handleCommitSession()}
+              onCancelCorrection={handleCancelCorrection}
+              onClearDraft={handleClearDraft}
+              filteredMembers={filteredMembers}
+              draftMemberIds={draftMemberIds}
+              onToggleMember={handleToggleDraftMember}
+              memberSearch={memberSearch}
+              onMemberSearchChange={setMemberSearch}
+              visitorName={visitorName}
+              onVisitorNameChange={setVisitorName}
+              visitorType={visitorType}
+              onVisitorTypeChange={setVisitorType}
+              visitorNotes={visitorNotes}
+              onVisitorNotesChange={setVisitorNotes}
+              visitorError={visitorError}
+              onAddVisitor={handleAddDraftVisitor}
+              draftVisitors={draftVisitors}
+              onRemoveVisitor={handleRemoveDraftVisitor}
+            />
+          )}
+        </>
       )}
+
+      <AttendanceDetailModal
+        session={detailSession}
+        attendees={detailSessionAttendees}
+        canUnlock={canUnlockAttendance}
+        onRequestCorrection={handleRequestCorrectionFromHistory}
+        onClose={() => setDetailSession(null)}
+      />
     </div>
   );
 }

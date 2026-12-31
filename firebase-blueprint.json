@@ -2,7 +2,7 @@
   "entities": {
     "StaffProfile": {
       "title": "Personal Administrativo",
-      "description": "Perfil y rol del personal administrativo de la iglesia (Pastor, Secretaria, Líder, Consulta).",
+      "description": "Perfil y rol aprobado del personal administrativo de la iglesia (Pastor, Secretaria, Líder, Consulta).",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -15,9 +15,23 @@
       },
       "required": ["uid", "displayName", "email", "role", "active", "createdAt", "updatedAt"]
     },
+    "StaffInvite": {
+      "title": "Invitación de Personal",
+      "description": "Invitación previa creada por el pastor/administrador para habilitar a un correo Google con un rol específico.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "displayName": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["pastor", "secretaria", "lider", "consulta"] },
+        "invitedBy": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "displayName", "role", "invitedBy", "createdAt", "updatedAt"]
+    },
     "Family": {
       "title": "Familia",
-      "description": "Núcleo familiar u hogar registrado en la congregación.",
+      "description": "Núcleo familiar u hogar registrado en la congregación compartida.",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -53,13 +67,13 @@
     },
     "Member": {
       "title": "Miembro",
-      "description": "Registro individual de un miembro o visitante con datos personales, contacto y relación familiar/ministerial.",
+      "description": "Registro individual de un miembro o visitante con autorización de tratamiento de datos (Ley 1581).",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "codigoMiembro": { "type": "string", "minLength": 1, "maxLength": 40 },
         "nombres": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "apellidos": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "apellidos": { "type": "string", "minLength": 0, "maxLength": 120 },
         "tipoDocumento": { "type": "string", "enum": ["CC", "TI", "D.EXT", "RC", "PAS", "Otro"] },
         "documentoIdentidad": { "type": "string", "maxLength": 40 },
         "fechaNacimiento": { "type": "string", "maxLength": 20 },
@@ -83,6 +97,10 @@
         "fechaIngreso": { "type": "string", "maxLength": 20 },
         "ministerioId": { "type": "string", "maxLength": 128 },
         "notasPastorales": { "type": "string", "maxLength": 1000 },
+        "autorizacionDatos": { "type": "boolean" },
+        "fechaAutorizacionDatos": { "type": "string", "maxLength": 20 },
+        "autorizacionAcudienteNombre": { "type": "string", "maxLength": 140 },
+        "autorizacionAcudienteDocumento": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -96,7 +114,7 @@
     },
     "ChurchEvent": {
       "title": "Evento o Culto",
-      "description": "Culto regular, estudio bíblico, conferencia o actividad programada de la iglesia.",
+      "description": "Evento especial o actividad programada de la iglesia.",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -122,7 +140,7 @@
     },
     "AttendanceRecord": {
       "title": "Registro de Asistencia",
-      "description": "Asistencia individual a un evento o culto de un miembro o visitante.",
+      "description": "Asistencia individual a un evento o culto fijo de un miembro o visitante.",
       "type": "object",
       "properties": {
         "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -137,6 +155,31 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "eventoId", "miembroId", "nombreAsistente", "fecha", "tipoAsistente", "presente", "observaciones", "createdAt", "updatedAt"]
+    },
+    "AttendanceSession": {
+      "title": "Acta de Asistencia Guardada",
+      "description": "Cierre oficial y resguardado de la asistencia de un culto o evento en una fecha específica para historial y estadísticas.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventoId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tituloServicio": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fecha": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "estado": { "type": "string", "enum": ["Guardada"] },
+        "totalPresentes": { "type": "number" },
+        "totalMiembros": { "type": "number" },
+        "totalVisitantes": { "type": "number" },
+        "guardadoPor": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "observaciones": { "type": "string", "maxLength": 500 },
+        "edicionesCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerUid", "eventoId", "tituloServicio", "fecha", "estado",
+        "totalPresentes", "totalMiembros", "totalVisitantes",
+        "guardadoPor", "observaciones", "edicionesCount", "createdAt", "updatedAt"
+      ]
     },
     "CustomSheet": {
       "title": "Planilla Excel Importada",
@@ -171,31 +214,39 @@
   "firestore": {
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/StaffProfile" },
-      "description": "Registro de administradores con permisos completos del sistema."
+      "description": "Administradores con permisos completos del sistema."
     },
     "/staff/{uid}": {
       "schema": { "$ref": "#/entities/StaffProfile" },
-      "description": "Perfiles y roles de acceso del personal administrativo (Pastor, Secretaria, Líder, Consulta)."
+      "description": "Perfiles y roles aprobados del personal administrativo (Pastor, Secretaria, Líder, Consulta)."
+    },
+    "/invites/{inviteEmail}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Invitaciones por correo electrónico para habilitar acceso controlado con rol preasignado."
     },
     "/families/{familyId}": {
       "schema": { "$ref": "#/entities/Family" },
-      "description": "Tabla relacional de núcleos familiares / hogares."
+      "description": "Tabla compartida de núcleos familiares / hogares de la congregación."
     },
     "/ministries/{ministryId}": {
       "schema": { "$ref": "#/entities/Ministry" },
-      "description": "Tabla relacional de ministerios, departamentos y grupos."
+      "description": "Tabla compartida de ministerios, departamentos y grupos."
     },
     "/members/{memberId}": {
       "schema": { "$ref": "#/entities/Member" },
-      "description": "Tabla principal de miembros y visitantes de la iglesia."
+      "description": "Tabla compartida de miembros y visitantes con consentimiento de tratamiento de datos."
     },
     "/events/{eventId}": {
       "schema": { "$ref": "#/entities/ChurchEvent" },
-      "description": "Tabla de cultos, servicios y eventos programados."
+      "description": "Tabla compartida de eventos especiales programados."
     },
     "/attendances/{attendanceId}": {
       "schema": { "$ref": "#/entities/AttendanceRecord" },
-      "description": "Registros de asistencia vinculados a eventos y miembros."
+      "description": "Registros compartidos de asistencia vinculados a eventos o cultos fijos."
+    },
+    "/attendanceSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AttendanceSession" },
+      "description": "Actas cerradas y resguardadas de asistencia por culto y fecha para historial y promedios estadísticos."
     },
     "/customSheets/{sheetId}": {
       "schema": { "$ref": "#/entities/CustomSheet" },

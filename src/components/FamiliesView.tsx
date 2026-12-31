@@ -4,6 +4,7 @@ import { useChurchStore } from '../context/ChurchStoreContext';
 import type { Family } from '../types/church';
 import { validateFamilyInput } from '../utils/validation';
 import { Modal } from './Modal';
+import { ConfirmModal } from './ConfirmModal';
 
 const EMPTY_FAMILY: Omit<Family, 'id' | 'ownerUid' | 'createdAt' | 'updatedAt'> = {
   apellidoFamilia: '',
@@ -15,13 +16,18 @@ const EMPTY_FAMILY: Omit<Family, 'id' | 'ownerUid' | 'createdAt' | 'updatedAt'> 
 };
 
 export function FamiliesView() {
-  const { families, members, saveFamily, deleteFamily } = useChurchStore();
+  const { families, members, capabilities, saveFamily, deleteFamily } = useChurchStore();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FAMILY);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [familyToDelete, setFamilyToDelete] = useState<Family | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const canEdit = capabilities.canEditFamilies;
 
   const openCreate = () => {
+    if (!canEdit) return;
     setEditingId(null);
     setForm(EMPTY_FAMILY);
     setErrors({});
@@ -29,6 +35,7 @@ export function FamiliesView() {
   };
 
   const openEdit = (fam: Family) => {
+    if (!canEdit) return;
     setEditingId(fam.id);
     setForm({
       apellidoFamilia: fam.apellidoFamilia,
@@ -44,6 +51,7 @@ export function FamiliesView() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) return;
     const errs = validateFamilyInput(form);
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
@@ -53,21 +61,37 @@ export function FamiliesView() {
     setModalOpen(false);
   };
 
+  const handleConfirmDelete = async () => {
+    if (!familyToDelete) return;
+    setDeleting(true);
+    try {
+      await deleteFamily(familyToDelete.id);
+      setFamilyToDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <p className="text-sm text-slate-600">
           Cada hogar agrupa a los miembros vinculados mediante la llave foránea{' '}
           <code className="font-mono text-xs bg-slate-100 px-1.5 py-0.5 rounded">familia_id</code>.
+          {!canEdit && (
+            <span className="ml-2 text-xs text-amber-800 font-medium">· Solo lectura para tu rol</span>
+          )}
         </p>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md whitespace-nowrap shrink-0 self-start"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Nueva Familia
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md whitespace-nowrap shrink-0 self-start"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Nueva Familia
+          </button>
+        )}
       </div>
 
       <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -80,7 +104,7 @@ export function FamiliesView() {
                 <th className="py-2.5 px-4 font-medium">Dirección y zona</th>
                 <th className="py-2.5 px-4 font-medium">Teléfono</th>
                 <th className="py-2.5 px-4 font-medium">Integrantes vinculados</th>
-                <th className="py-2.5 px-4 font-medium text-right">Acciones</th>
+                {canEdit && <th className="py-2.5 px-4 font-medium text-right">Acciones</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -112,26 +136,28 @@ export function FamiliesView() {
                         </span>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          onClick={() => openEdit(fam)}
-                          aria-label={`Editar Familia ${fam.apellidoFamilia}`}
-                          className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded"
-                        >
-                          <Pencil className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void deleteFamily(fam.id)}
-                          aria-label={`Eliminar Familia ${fam.apellidoFamilia}`}
-                          className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </td>
+                    {canEdit && (
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(fam)}
+                            aria-label={`Editar Familia ${fam.apellidoFamilia}`}
+                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded"
+                          >
+                            <Pencil className="w-4 h-4" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setFamilyToDelete(fam)}
+                            aria-label={`Eliminar Familia ${fam.apellidoFamilia}`}
+                            className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
@@ -139,6 +165,20 @@ export function FamiliesView() {
           </table>
         </div>
       </div>
+
+      <ConfirmModal
+        open={Boolean(familyToDelete)}
+        title="Eliminar núcleo familiar"
+        description={
+          familyToDelete
+            ? `¿Seguro que deseas eliminar la Familia ${familyToDelete.apellidoFamilia}? Los miembros vinculados quedarán sin familia asignada, pero no se borrarán sus fichas.`
+            : ''
+        }
+        confirmLabel="Sí, eliminar familia"
+        loading={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onClose={() => setFamilyToDelete(null)}
+      />
 
       <Modal
         open={modalOpen}

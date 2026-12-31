@@ -5,6 +5,7 @@ import type {
   Member,
   Ministry,
 } from '../types/church';
+import { resolveAttendanceEventTitle } from './weeklyServices';
 
 export interface SchemaFieldSpec {
   name: string;
@@ -80,7 +81,7 @@ export const RELATIONAL_TABLES: SchemaTableSpec[] = [
     displayName: 'Miembros y Visitantes',
     category: 'Personas y Hogares',
     purpose: 'Entidad central del registro eclesial: datos personales, contacto, estado espiritual, bautismo y adscripción familiar/ministerial.',
-    excelOriginHint: 'Hoja real: "BASE_DE_DATOS_2026" (N°, Nombres y Apellidos, Tipo ID, Identificación, F. Nac., Barrio, Celular, Profesión, Procedencia, Discipulado, Cargo, Bautizado, Estado Civil, Activo)',
+    excelOriginHint: 'Importable desde cualquier planilla Excel (.xlsx) o CSV con columnas de membresía',
     fields: [
       { name: 'id', sqlType: 'VARCHAR(128)', keyType: 'PK', nullable: false, description: 'Identificador único del miembro' },
       { name: 'codigo_miembro', sqlType: 'VARCHAR(40)', keyType: 'UQ', nullable: false, description: 'Número correlativo o código interno (ej. 001, M-0001)' },
@@ -109,6 +110,10 @@ export const RELATIONAL_TABLES: SchemaTableSpec[] = [
       { name: 'fecha_ingreso', sqlType: 'DATE', nullable: true, description: 'Fecha de registro o recepción' },
       { name: 'ministerio_id', sqlType: 'VARCHAR(128)', keyType: 'FK', nullable: true, references: 'ministerios(id)', description: 'Ministerio principal de servicio' },
       { name: 'notas_pastorales', sqlType: 'TEXT', nullable: true, description: 'Observaciones pastorales y seguimiento' },
+      { name: 'autorizacion_datos', sqlType: 'BOOLEAN', nullable: true, description: 'Autorización de tratamiento de datos personales (Ley 1581)' },
+      { name: 'fecha_autorizacion_datos', sqlType: 'DATE', nullable: true, description: 'Fecha en que se otorgó la autorización' },
+      { name: 'autorizacion_acudiente_nombre', sqlType: 'VARCHAR(140)', nullable: true, description: 'Nombre del acudiente que autoriza (obligatorio para menores)' },
+      { name: 'autorizacion_acudiente_documento', sqlType: 'VARCHAR(40)', nullable: true, description: 'Documento del acudiente que autoriza' },
     ],
     indexes: [
       'idx_miembros_codigo (codigo_miembro)',
@@ -306,29 +311,43 @@ export function computeChurchMetrics(data: {
     (e) => e.estado === 'Programado' || e.estado === 'En Curso'
   ).length;
 
-  const attendanceByEventMap = new Map<string, { presentes: number; visitantes: number }>();
+  const sessionMap = new Map<
+    string,
+    { eventoId: string; titulo: string; fecha: string; presentes: number; visitantes: number }
+  >();
   for (const rec of attendances) {
     if (!rec.presente) continue;
-    const current = attendanceByEventMap.get(rec.eventoId) ?? { presentes: 0, visitantes: 0 };
+    const key = `${rec.eventoId}__${rec.fecha}`;
+    const current = sessionMap.get(key) ?? {
+      eventoId: rec.eventoId,
+      titulo: resolveAttendanceEventTitle(rec.eventoId, events),
+      fecha: rec.fecha,
+      presentes: 0,
+      visitantes: 0,
+    };
     current.presentes += 1;
     if (rec.tipoAsistente === 'Visitante' || rec.tipoAsistente === 'Primera Vez') {
       current.visitantes += 1;
     }
-    attendanceByEventMap.set(rec.eventoId, current);
+    sessionMap.set(key, current);
   }
 
-  const attendanceByEvent = events
-    .map((ev) => {
-      const counts = attendanceByEventMap.get(ev.id) ?? { presentes: 0, visitantes: 0 };
-      return {
+  for (const ev of events) {
+    const key = `${ev.id}__${ev.fecha}`;
+    if (!sessionMap.has(key)) {
+      sessionMap.set(key, {
         eventoId: ev.id,
         titulo: ev.titulo,
         fecha: ev.fecha,
-        presentes: counts.presentes,
-        visitantes: counts.visitantes,
-      };
-    })
-    .sort((a, b) => b.fecha.localeCompare(a.fecha));
+        presentes: 0,
+        visitantes: 0,
+      });
+    }
+  }
+
+  const attendanceByEvent = Array.from(sessionMap.values()).sort(
+    (a, b) => b.fecha.localeCompare(a.fecha) || a.titulo.localeCompare(b.titulo, 'es')
+  );
 
   const eventsWithAttendance = attendanceByEvent.filter((e) => e.presentes > 0);
   const averageAttendance =

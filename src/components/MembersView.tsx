@@ -10,7 +10,8 @@ import type {
   MembershipStatus,
   ProcedenciaType,
 } from '../types/church';
-import { calculateAgeFromDate, validateMemberInput } from '../utils/validation';
+import { calculateAgeFromDate, isMinorMember, validateMemberInput } from '../utils/validation';
+import { getTodayLocalIso } from '../utils/dateUtils';
 import {
   computeMemberSegmentation,
   filterMembersBySegments,
@@ -19,7 +20,9 @@ import {
   type GenderSegmentFilter,
   type MemberSegmentFilters,
 } from '../utils/memberSegmentation';
+import { resolveAttendanceEventTitle } from '../utils/weeklyServices';
 import { Modal } from './Modal';
+import { ConfirmModal } from './ConfirmModal';
 
 interface MembersViewProps {
   externalOpenNewTrigger?: number;
@@ -67,9 +70,13 @@ function createEmptyMemberForm(nextSeq: number): Omit<Member, 'id' | 'ownerUid' 
     estadoMembresia: 'Activo',
     bautizado: false,
     fechaBautismo: '',
-    fechaIngreso: new Date().toISOString().slice(0, 10),
+    fechaIngreso: getTodayLocalIso(),
     ministerioId: '',
     notasPastorales: '',
+    autorizacionDatos: false,
+    fechaAutorizacionDatos: '',
+    autorizacionAcudienteNombre: '',
+    autorizacionAcudienteDocumento: '',
   };
 }
 
@@ -80,9 +87,15 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
     ministries,
     attendances,
     events,
+    capabilities,
     saveMember,
+    archiveMember,
     deleteMember,
   } = useChurchStore();
+
+  const canEdit = capabilities.canEditMembers;
+  const canDelete = capabilities.canDeleteMembers;
+  const canViewNotes = capabilities.canViewPastoralNotes;
 
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'Todos' | MembershipStatus>('Todos');
@@ -96,15 +109,17 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [saving, setSaving] = useState(false);
   const [detailMember, setDetailMember] = useState<Member | null>(null);
+  const [memberToDelete, setMemberToDelete] = useState<Member | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   React.useEffect(() => {
-    if (externalOpenNewTrigger && externalOpenNewTrigger > 0) {
+    if (externalOpenNewTrigger && externalOpenNewTrigger > 0 && canEdit) {
       setEditingMemberId(null);
       setForm(createEmptyMemberForm(members.length + 1));
       setErrors({});
       setModalOpen(true);
     }
-  }, [externalOpenNewTrigger, members.length]);
+  }, [externalOpenNewTrigger, members.length, canEdit]);
 
   const familyMap = useMemo(() => new Map(families.map((f) => [f.id, f])), [families]);
   const ministryMap = useMemo(() => new Map(ministries.map((m) => [m.id, m])), [ministries]);
@@ -182,6 +197,7 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
   );
 
   const openCreate = () => {
+    if (!canEdit) return;
     setEditingMemberId(null);
     setForm(createEmptyMemberForm(members.length + 1));
     setErrors({});
@@ -189,15 +205,23 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
   };
 
   const openEdit = (member: Member) => {
+    if (!canEdit) return;
     setEditingMemberId(member.id);
     const { id: _id, ownerUid: _o, createdAt: _c, updatedAt: _u, ...rest } = member;
-    setForm(rest);
+    setForm({
+      ...rest,
+      autorizacionDatos: Boolean(rest.autorizacionDatos),
+      fechaAutorizacionDatos: rest.fechaAutorizacionDatos ?? '',
+      autorizacionAcudienteNombre: rest.autorizacionAcudienteNombre ?? '',
+      autorizacionAcudienteDocumento: rest.autorizacionAcudienteDocumento ?? '',
+    });
     setErrors({});
     setModalOpen(true);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) return;
     const validationErrors = validateMemberInput(form);
     if (Object.keys(validationErrors).length > 0) {
       setErrors(validationErrors);
@@ -212,12 +236,40 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
     }
   };
 
+  const handleConfirmDelete = async () => {
+    if (!memberToDelete) return;
+    setDeleting(true);
+    try {
+      await deleteMember(memberToDelete.id);
+      if (detailMember?.id === memberToDelete.id) setDetailMember(null);
+      setMemberToDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const handleArchiveMember = async () => {
+    if (!memberToDelete) return;
+    setDeleting(true);
+    try {
+      await archiveMember(memberToDelete.id);
+      if (detailMember?.id === memberToDelete.id) setDetailMember(null);
+      setMemberToDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   const memberDetailAttendance = useMemo(
     () => (detailMember ? attendances.filter((a) => a.miembroId === detailMember.id) : []),
     [detailMember, attendances]
   );
 
   const detailAge = detailMember ? calculateAgeFromDate(detailMember.fechaNacimiento) : null;
+  const formIsMinor = isMinorMember({
+    fechaNacimiento: form.fechaNacimiento,
+    tipoDocumento: form.tipoDocumento,
+  });
 
   return (
     <div className="space-y-5">
@@ -280,14 +332,16 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
             ))}
           </div>
 
-          <button
-            type="button"
-            onClick={openCreate}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Nuevo Miembro
-          </button>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={openCreate}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Nuevo Miembro
+            </button>
+          )}
         </div>
       </div>
 
@@ -538,22 +592,26 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
                           <Eye className="w-3.5 h-3.5" />
                           Ficha
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => openEdit(member)}
-                          aria-label={`Editar ${fullName}`}
-                          className="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-100 rounded-md"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void deleteMember(member.id)}
-                          aria-label={`Eliminar ${fullName}`}
-                          className="p-1.5 text-slate-600 hover:text-rose-700 bg-slate-100 rounded-md"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEdit(member)}
+                            aria-label={`Editar ${fullName}`}
+                            className="p-1.5 text-slate-600 hover:text-slate-900 bg-slate-100 rounded-md"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => setMemberToDelete(member)}
+                            aria-label={`Eliminar ${fullName}`}
+                            className="p-1.5 text-slate-600 hover:text-rose-700 bg-slate-100 rounded-md"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </article>
@@ -647,22 +705,26 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
                           >
                             <Eye className="w-4 h-4" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(member)}
-                            aria-label={`Editar ${fullName}`}
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteMember(member.id)}
-                            aria-label={`Eliminar ${fullName}`}
-                            className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              onClick={() => openEdit(member)}
+                              aria-label={`Editar ${fullName}`}
+                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() => setMemberToDelete(member)}
+                              aria-label={`Eliminar ${fullName}`}
+                              className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1055,18 +1117,111 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
             </div>
           </div>
 
-          <div>
-            <label htmlFor="m-notas" className="block text-xs font-medium text-slate-700 mb-1">
-              Notas pastorales y observaciones de secretaría
-            </label>
-            <textarea
-              id="m-notas"
-              rows={2}
-              value={form.notasPastorales}
-              onChange={(e) => setForm({ ...form, notasPastorales: e.target.value })}
-              className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
-            />
+          {/* Autorización de tratamiento de datos (Ley 1581) */}
+          <div className="pt-3 border-t border-slate-200 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <label className="inline-flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer">
+                <input
+                  id="m-consent"
+                  type="checkbox"
+                  checked={Boolean(form.autorizacionDatos)}
+                  onChange={(e) =>
+                    setForm({
+                      ...form,
+                      autorizacionDatos: e.target.checked,
+                      fechaAutorizacionDatos: e.target.checked
+                        ? form.fechaAutorizacionDatos || getTodayLocalIso()
+                        : '',
+                    })
+                  }
+                  className="mt-0.5 rounded border-slate-300 text-blue-900 focus:ring-blue-800"
+                />
+                <span>
+                  <strong className="font-semibold">Autorización de tratamiento de datos personales</strong>{' '}
+                  <span className="text-slate-500">
+                    (Ley 1581 de 2012 · consentimiento para registro y seguimiento congregacional)
+                  </span>
+                </span>
+              </label>
+              {form.autorizacionDatos && (
+                <div className="shrink-0">
+                  <label htmlFor="m-consent-date" className="sr-only">
+                    Fecha de autorización
+                  </label>
+                  <input
+                    id="m-consent-date"
+                    type="date"
+                    value={form.fechaAutorizacionDatos || ''}
+                    onChange={(e) => setForm({ ...form, fechaAutorizacionDatos: e.target.value })}
+                    className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md"
+                  />
+                </div>
+              )}
+            </div>
+
+            {formIsMinor && (
+              <div className="bg-amber-50 border border-amber-200 rounded-md p-3 space-y-2.5">
+                <p className="text-xs font-medium text-amber-900">
+                  Menor de edad detectado: si marca autorización, registra el acudiente o representante legal.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label htmlFor="m-acud-nombre" className="block text-xs font-medium text-slate-700 mb-1">
+                      Nombre del acudiente {form.autorizacionDatos ? '*' : ''}
+                    </label>
+                    <input
+                      id="m-acud-nombre"
+                      type="text"
+                      value={form.autorizacionAcudienteNombre || ''}
+                      onChange={(e) =>
+                        setForm({ ...form, autorizacionAcudienteNombre: e.target.value })
+                      }
+                      className="w-full px-3 py-1.5 text-sm bg-white border border-slate-300 rounded-md"
+                    />
+                    {errors.autorizacionAcudienteNombre && (
+                      <p className="mt-1 text-xs text-rose-700">
+                        {errors.autorizacionAcudienteNombre}
+                      </p>
+                    )}
+                  </div>
+                  <div>
+                    <label htmlFor="m-acud-doc" className="block text-xs font-medium text-slate-700 mb-1">
+                      Documento del acudiente
+                    </label>
+                    <input
+                      id="m-acud-doc"
+                      type="text"
+                      value={form.autorizacionAcudienteDocumento || ''}
+                      onChange={(e) =>
+                        setForm({ ...form, autorizacionAcudienteDocumento: e.target.value })
+                      }
+                      className="w-full px-3 py-1.5 text-sm font-mono bg-white border border-slate-300 rounded-md"
+                    />
+                    {errors.autorizacionAcudienteDocumento && (
+                      <p className="mt-1 text-xs text-rose-700">
+                        {errors.autorizacionAcudienteDocumento}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
+
+          {canViewNotes && (
+            <div>
+              <label htmlFor="m-notas" className="block text-xs font-medium text-slate-700 mb-1">
+                Notas pastorales y observaciones de secretaría
+              </label>
+              <textarea
+                id="m-notas"
+                rows={2}
+                value={form.notasPastorales}
+                onChange={(e) => setForm({ ...form, notasPastorales: e.target.value })}
+                className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md"
+              />
+            </div>
+          )}
 
           <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
             <button
@@ -1155,9 +1310,31 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
                   {ministryMap.get(detailMember.ministerioId)?.nombre || 'Sin asignar'}
                 </p>
               </div>
+              <div className="sm:col-span-2">
+                <p className="text-xs text-slate-500">Autorización de tratamiento de datos (Ley 1581)</p>
+                <p className="text-slate-900 mt-0.5 text-xs">
+                  {detailMember.autorizacionDatos ? (
+                    <span className="text-emerald-700 font-medium">
+                      Autorizado
+                      {detailMember.fechaAutorizacionDatos
+                        ? ` el ${detailMember.fechaAutorizacionDatos}`
+                        : ''}
+                      {detailMember.autorizacionAcudienteNombre
+                        ? ` · Acudiente: ${detailMember.autorizacionAcudienteNombre}${
+                            detailMember.autorizacionAcudienteDocumento
+                              ? ` (${detailMember.autorizacionAcudienteDocumento})`
+                              : ''
+                          }`
+                        : ''}
+                    </span>
+                  ) : (
+                    <span className="text-amber-700 font-medium">Pendiente de registro</span>
+                  )}
+                </p>
+              </div>
             </div>
 
-            {detailMember.notasPastorales && (
+            {canViewNotes && detailMember.notasPastorales && (
               <div>
                 <p className="text-xs font-medium text-slate-500 mb-1">Notas pastorales</p>
                 <p className="text-sm text-slate-700 leading-relaxed">{detailMember.notasPastorales}</p>
@@ -1175,7 +1352,7 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
                   {memberDetailAttendance.slice(0, 8).map((a) => (
                     <li key={a.id} className="px-3 py-2 text-xs flex justify-between gap-3">
                       <span className="text-slate-800 truncate">
-                        {eventMap.get(a.eventoId)?.titulo || a.eventoId}
+                        {eventMap.get(a.eventoId)?.titulo || resolveAttendanceEventTitle(a.eventoId, events)}
                         {a.observaciones ? ` · ${a.observaciones}` : ''}
                       </span>
                       <span className="font-mono text-slate-500 shrink-0 tabular-nums">{a.fecha}</span>
@@ -1187,6 +1364,24 @@ export function MembersView({ externalOpenNewTrigger }: MembersViewProps) {
           </div>
         )}
       </Modal>
+
+      <ConfirmModal
+        open={Boolean(memberToDelete)}
+        title="¿Qué deseas hacer con esta ficha?"
+        description={
+          memberToDelete
+            ? `Estás por retirar a ${memberToDelete.nombres} ${memberToDelete.apellidos} (${memberToDelete.codigoMiembro}). Recomendamos archivar la ficha como «Inactivo» para conservar su historial de asistencia.`
+            : ''
+        }
+        secondaryActionLabel={
+          memberToDelete?.estadoMembresia === 'Inactivo' ? undefined : 'Archivar como Inactivo'
+        }
+        onSecondaryAction={() => void handleArchiveMember()}
+        confirmLabel="Eliminar definitivamente"
+        loading={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onClose={() => setMemberToDelete(null)}
+      />
     </div>
   );
 }

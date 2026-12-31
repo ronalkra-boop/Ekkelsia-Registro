@@ -74,6 +74,16 @@ export interface StaffProfile {
   updatedAt?: string;
 }
 
+export interface StaffInvite {
+  id: string;
+  email: string;
+  displayName: string;
+  role: StaffRole;
+  invitedBy: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface Family {
   id: string;
   ownerUid: string;
@@ -131,6 +141,10 @@ export interface Member {
   fechaIngreso: string;
   ministerioId: string;
   notasPastorales: string;
+  autorizacionDatos?: boolean;
+  fechaAutorizacionDatos?: string;
+  autorizacionAcudienteNombre?: string;
+  autorizacionAcudienteDocumento?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -163,6 +177,25 @@ export interface AttendanceRecord {
   tipoAsistente: AttendeeType;
   presente: boolean;
   observaciones: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type AttendanceSessionStatus = 'Guardada';
+
+export interface AttendanceSession {
+  id: string;
+  ownerUid: string;
+  eventoId: string;
+  tituloServicio: string;
+  fecha: string;
+  estado: AttendanceSessionStatus;
+  totalPresentes: number;
+  totalMiembros: number;
+  totalVisitantes: number;
+  guardadoPor: string;
+  observaciones: string;
+  edicionesCount: number;
   createdAt?: string;
   updatedAt?: string;
 }

@@ -4,6 +4,7 @@ import { useChurchStore } from '../context/ChurchStoreContext';
 import type { Ministry, MinistryCategory } from '../types/church';
 import { validateMinistryInput } from '../utils/validation';
 import { Modal } from './Modal';
+import { ConfirmModal } from './ConfirmModal';
 
 const CATEGORIES: MinistryCategory[] = [
   'Alabanza',
@@ -32,13 +33,18 @@ const EMPTY_MINISTRY: Omit<Ministry, 'id' | 'ownerUid' | 'createdAt' | 'updatedA
 };
 
 export function MinistriesView() {
-  const { ministries, members, saveMinistry, deleteMinistry } = useChurchStore();
+  const { ministries, members, capabilities, saveMinistry, deleteMinistry } = useChurchStore();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_MINISTRY);
   const [errors, setErrors] = useState<Record<string, string>>({});
+  const [ministryToDelete, setMinistryToDelete] = useState<Ministry | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
+  const canEdit = capabilities.canEditMinistries;
 
   const openCreate = () => {
+    if (!canEdit) return;
     setEditingId(null);
     setForm(EMPTY_MINISTRY);
     setErrors({});
@@ -46,6 +52,7 @@ export function MinistriesView() {
   };
 
   const openEdit = (m: Ministry) => {
+    if (!canEdit) return;
     setEditingId(m.id);
     setForm({
       nombre: m.nombre,
@@ -63,6 +70,7 @@ export function MinistriesView() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canEdit) return;
     const errs = validateMinistryInput(form);
     if (Object.keys(errs).length > 0) {
       setErrors(errs);
@@ -72,20 +80,36 @@ export function MinistriesView() {
     setModalOpen(false);
   };
 
+  const handleConfirmDelete = async () => {
+    if (!ministryToDelete) return;
+    setDeleting(true);
+    try {
+      await deleteMinistry(ministryToDelete.id);
+      setMinistryToDelete(null);
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <p className="text-sm text-slate-600">
           Departamentos, grupos de servicio y células vinculados con miembros y eventos.
+          {!canEdit && (
+            <span className="ml-2 text-xs text-amber-800 font-medium">· Solo lectura para tu rol</span>
+          )}
         </p>
-        <button
-          type="button"
-          onClick={openCreate}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md whitespace-nowrap shrink-0 self-start"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          Nuevo Ministerio
-        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={openCreate}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md whitespace-nowrap shrink-0 self-start"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Nuevo Ministerio
+          </button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
@@ -105,24 +129,26 @@ export function MinistriesView() {
                     </p>
                     <h2 className="text-base font-semibold text-slate-900 mt-1">{min.nombre}</h2>
                   </div>
-                  <div className="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => openEdit(min)}
-                      aria-label={`Editar ${min.nombre}`}
-                      className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded"
-                    >
-                      <Pencil className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void deleteMinistry(min.id)}
-                      aria-label={`Eliminar ${min.nombre}`}
-                      className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                  {canEdit && (
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEdit(min)}
+                        aria-label={`Editar ${min.nombre}`}
+                        className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMinistryToDelete(min)}
+                        aria-label={`Eliminar ${min.nombre}`}
+                        className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
                 {min.descripcion && (
                   <p className="text-xs text-slate-600 leading-relaxed">{min.descripcion}</p>
@@ -286,6 +312,19 @@ export function MinistriesView() {
           </div>
         </form>
       </Modal>
+      <ConfirmModal
+        open={Boolean(ministryToDelete)}
+        title="Eliminar ministerio"
+        description={
+          ministryToDelete
+            ? `¿Seguro que deseas eliminar el ministerio "${ministryToDelete.nombre}"? Los miembros vinculados no se borrarán, solo quedarán sin ministerio asignado.`
+            : ''
+        }
+        confirmLabel="Sí, eliminar ministerio"
+        loading={deleting}
+        onConfirm={() => void handleConfirmDelete()}
+        onClose={() => setMinistryToDelete(null)}
+      />
     </div>
   );
 }

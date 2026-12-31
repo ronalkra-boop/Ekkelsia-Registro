@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { ArrowRight, Calendar, Database, FileSpreadsheet, UserPlus } from 'lucide-react';
 import { useChurchStore } from '../context/ChurchStoreContext';
 import { computeChurchMetrics } from '../utils/relationalSchema';
+import { FIXED_WEEKLY_SERVICES, formatServiceDateSpanish } from '../utils/weeklyServices';
 import type { AppSection } from '../types/church';
 
 interface OverviewViewProps {
@@ -15,8 +16,15 @@ export function OverviewView({
   onOpenNewMember,
   onOpenAttendanceForEvent,
 }: OverviewViewProps) {
-  const { members, families, ministries, events, attendances, isCloudMode, seedCloudWorkspace } =
-    useChurchStore();
+  const {
+    members,
+    families,
+    ministries,
+    events,
+    attendances,
+    attendanceSessions,
+    capabilities,
+  } = useChurchStore();
 
   const metrics = useMemo(
     () =>
@@ -41,10 +49,10 @@ export function OverviewView({
     [events]
   );
 
-  const recentAttendanceEvents = useMemo(() => {
-    const withAttendance = metrics.attendanceByEvent.filter((e) => e.presentes > 0);
-    return (withAttendance.length > 0 ? withAttendance : metrics.attendanceByEvent).slice(0, 3);
-  }, [metrics.attendanceByEvent]);
+  const recentAttendanceEvents = useMemo(
+    () => metrics.attendanceByEvent.filter((e) => e.presentes > 0).slice(0, 3),
+    [metrics.attendanceByEvent]
+  );
 
   const recentMembers = useMemo(
     () => [...members].sort((a, b) => (b.fechaIngreso || '').localeCompare(a.fechaIngreso || '')).slice(0, 5),
@@ -55,35 +63,6 @@ export function OverviewView({
 
   return (
     <div className="space-y-8">
-      {isCloudMode && members.length === 0 && (
-        <div className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-slate-900">
-              Tu base de datos en la nube está lista y vacía
-            </h2>
-            <p className="text-sm text-slate-600">
-              Puedes subir el archivo Excel de la secretaría o cargar un conjunto inicial de ejemplo para probar todas las tablas relacionadas.
-            </p>
-          </div>
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => onNavigate('excel')}
-              className="px-3.5 py-2 text-xs font-medium text-white bg-blue-900 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap"
-            >
-              Importar Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => void seedCloudWorkspace()}
-              className="px-3.5 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
-            >
-              Cargar datos de ejemplo
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* Primary KPI Strip */}
       <section aria-label="Indicadores principales" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <div className="bg-white border border-slate-200 rounded-lg p-5">
@@ -128,7 +107,11 @@ export function OverviewView({
             {metrics.averageAttendance}
           </p>
           <p className="mt-2 text-xs text-slate-600">
-            <span className="tabular-nums">{attendances.filter((a) => a.presente).length} asistencias totales</span>
+            <span className="tabular-nums">
+              {attendanceSessions.length > 0
+                ? `${attendanceSessions.length} ${attendanceSessions.length === 1 ? 'culto guardado' : 'cultos guardados'}`
+                : 'Sin cultos guardados aún'}
+            </span>
             <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
             <span className="tabular-nums">{metrics.upcomingEventsCount} próximos</span>
           </p>
@@ -146,24 +129,30 @@ export function OverviewView({
             <FileSpreadsheet className="w-5 h-5 text-blue-900" />
             <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-900 transition-colors" />
           </div>
-          <h2 className="mt-3 text-sm font-semibold text-slate-900">Subir y analizar Excel de secretaría</h2>
+          <h2 className="mt-3 text-sm font-semibold text-slate-900">
+            {capabilities.canImportExcel ? 'Subir y analizar Excel de secretaría' : 'Exportar base de datos a Excel'}
+          </h2>
           <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-            Carga tu archivo .xlsx o .xls aquí mismo para analizar cada hoja, detectar columnas e importar registros.
+            Carga tu archivo .xlsx o .csv aquí mismo para analizar cada hoja, detectar duplicados e importar registros.
           </p>
         </button>
 
         <button
           type="button"
-          onClick={onOpenNewMember}
+          onClick={capabilities.canEditMembers ? onOpenNewMember : () => onNavigate('miembros')}
           className="text-left bg-white border border-slate-200 hover:border-blue-300 rounded-lg p-5 transition-colors group"
         >
           <div className="flex items-center justify-between">
             <UserPlus className="w-5 h-5 text-blue-800" />
             <ArrowRight className="w-4 h-4 text-slate-400 group-hover:text-blue-800 transition-colors" />
           </div>
-          <h2 className="mt-3 text-sm font-semibold text-slate-900">Registrar nuevo miembro</h2>
+          <h2 className="mt-3 text-sm font-semibold text-slate-900">
+            {capabilities.canEditMembers ? 'Registrar nuevo miembro' : 'Consultar directorio de miembros'}
+          </h2>
           <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-            Crea una ficha personal vinculada a su núcleo familiar, estado de bautismo y ministerio.
+            {capabilities.canEditMembers
+              ? 'Crea una ficha personal vinculada a su núcleo familiar, bautismo y autorización de datos.'
+              : 'Revisa y segmenta la lista de miembros por género, edad y bautismo.'}
           </p>
         </button>
 
@@ -294,40 +283,56 @@ export function OverviewView({
           </div>
 
           <div className="divide-y divide-slate-100">
-            {upcomingEvents.length === 0 ? (
-              <div className="p-6 text-center text-sm text-slate-500">
-                No hay eventos programados próximamente.
-              </div>
-            ) : (
-              upcomingEvents.map((evt) => (
-                <div key={evt.id} className="px-5 py-3.5 flex items-start justify-between gap-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-slate-900 truncate">{evt.titulo}</p>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      <span className="font-mono tabular-nums">{evt.fecha}</span>
-                      <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-                      <span className="font-mono tabular-nums">{evt.horaInicio}</span>
-                      <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-                      <span>{evt.ubicacion}</span>
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onOpenAttendanceForEvent(evt.id)}
-                    className="text-xs font-medium text-blue-800 hover:text-blue-900 whitespace-nowrap shrink-0"
-                  >
-                    Asistencia
-                  </button>
+            {FIXED_WEEKLY_SERVICES.map((svc) => (
+              <div key={svc.id} className="px-5 py-3.5 flex items-start justify-between gap-4 bg-slate-50/40">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-900 truncate">{svc.titulo}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    <span className="font-medium text-slate-700">{svc.frecuenciaLabel}</span>
+                    <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{svc.horaLabel}</span>
+                    <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                    <span>Culto fijo</span>
+                  </p>
                 </div>
-              ))
-            )}
+                <button
+                  type="button"
+                  onClick={() => onOpenAttendanceForEvent(svc.id)}
+                  className="text-xs font-medium text-blue-800 hover:text-blue-900 whitespace-nowrap shrink-0"
+                >
+                  Asistencia
+                </button>
+              </div>
+            ))}
+
+            {upcomingEvents.map((evt) => (
+              <div key={evt.id} className="px-5 py-3.5 flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-900 truncate">{evt.titulo}</p>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    <span className="font-mono tabular-nums">{evt.fecha}</span>
+                    <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums">{evt.horaInicio}</span>
+                    <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                    <span>{evt.ubicacion}</span>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onOpenAttendanceForEvent(evt.id)}
+                  className="text-xs font-medium text-blue-800 hover:text-blue-900 whitespace-nowrap shrink-0"
+                >
+                  Asistencia
+                </button>
+              </div>
+            ))}
           </div>
 
           <div className="border-t border-slate-200 px-5 py-4 bg-slate-50/70">
             <div className="flex items-center justify-between text-xs text-slate-600 mb-2">
               <span className="font-medium text-slate-800 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                Asistencia reciente por evento
+                Asistencia reciente por culto
               </span>
               <button
                 type="button"
@@ -337,17 +342,26 @@ export function OverviewView({
                 Abrir control
               </button>
             </div>
-            <div className="space-y-2">
-              {recentAttendanceEvents.map((row) => (
-                <div key={row.eventoId} className="flex items-center justify-between text-xs">
-                  <span className="text-slate-700 truncate pr-3">{row.titulo}</span>
-                  <span className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
-                    {row.presentes} presentes
-                    {row.visitantes > 0 ? ` (${row.visitantes} vis.)` : ''}
-                  </span>
-                </div>
-              ))}
-            </div>
+            {recentAttendanceEvents.length === 0 ? (
+              <p className="text-xs text-slate-500">
+                Aún no hay registros de asistencia guardados. Toma y guarda tu primer culto desde el control de asistencia.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {recentAttendanceEvents.map((row) => (
+                  <div key={`${row.eventoId}_${row.fecha}`} className="flex items-center justify-between text-xs">
+                    <span className="text-slate-700 truncate pr-3">
+                      {row.titulo}
+                      <span className="text-slate-400"> · {formatServiceDateSpanish(row.fecha)}</span>
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-900 whitespace-nowrap">
+                      {row.presentes} presentes
+                      {row.visitantes > 0 ? ` (${row.visitantes} vis.)` : ''}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </section>
       </div>

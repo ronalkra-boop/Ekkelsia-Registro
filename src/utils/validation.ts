@@ -39,6 +39,8 @@ export const FIELD_LIMITS = {
   horario: 60,
   maxCustomColumns: 40,
   maxCapacidad: 50000,
+  acudienteNombre: 140,
+  acudienteDocumento: 40,
 } as const;
 
 export const VALID_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
@@ -118,6 +120,22 @@ export function validateMemberInput(
 
   if (input.notasPastorales && input.notasPastorales.length > FIELD_LIMITS.notasPastorales) {
     errors.notasPastorales = `Máximo ${FIELD_LIMITS.notasPastorales} caracteres.`;
+  }
+
+  const age = input.fechaNacimiento ? calculateAgeFromDate(input.fechaNacimiento) : null;
+  const isMinor = (age !== null && age < 18) || input.tipoDocumento === 'TI' || input.tipoDocumento === 'RC';
+  if (input.autorizacionDatos && isMinor) {
+    if (!input.autorizacionAcudienteNombre || !input.autorizacionAcudienteNombre.trim()) {
+      errors.autorizacionAcudienteNombre = 'Para menores de edad indica el nombre del acudiente que autoriza.';
+    }
+  }
+
+  if (input.autorizacionAcudienteNombre && input.autorizacionAcudienteNombre.length > FIELD_LIMITS.acudienteNombre) {
+    errors.autorizacionAcudienteNombre = `Máximo ${FIELD_LIMITS.acudienteNombre} caracteres.`;
+  }
+
+  if (input.autorizacionAcudienteDocumento && input.autorizacionAcudienteDocumento.length > FIELD_LIMITS.acudienteDocumento) {
+    errors.autorizacionAcudienteDocumento = `Máximo ${FIELD_LIMITS.acudienteDocumento} caracteres.`;
   }
 
   return errors;
@@ -235,5 +253,24 @@ export function sanitizeMemberPayload(
     fechaIngreso: clipString(input.fechaIngreso, FIELD_LIMITS.fecha),
     ministerioId: VALID_ID_REGEX.test(input.ministerioId || '') ? input.ministerioId : '',
     notasPastorales: clipString(input.notasPastorales, FIELD_LIMITS.notasPastorales),
+    autorizacionDatos: Boolean(input.autorizacionDatos),
+    fechaAutorizacionDatos: input.autorizacionDatos
+      ? clipString(input.fechaAutorizacionDatos, FIELD_LIMITS.fecha)
+      : '',
+    autorizacionAcudienteNombre: input.autorizacionDatos
+      ? clipString(input.autorizacionAcudienteNombre, FIELD_LIMITS.acudienteNombre)
+      : '',
+    autorizacionAcudienteDocumento: input.autorizacionDatos
+      ? clipString(input.autorizacionAcudienteDocumento, FIELD_LIMITS.acudienteDocumento)
+      : '',
   };
+}
+
+export function isMinorMember(input: {
+  fechaNacimiento?: string;
+  tipoDocumento?: string;
+}, referenceDate: Date = new Date()): boolean {
+  const age = input.fechaNacimiento ? calculateAgeFromDate(input.fechaNacimiento, referenceDate) : null;
+  if (age !== null) return age < 18;
+  return input.tipoDocumento === 'TI' || input.tipoDocumento === 'RC';
 }

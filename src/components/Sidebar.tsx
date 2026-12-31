@@ -122,7 +122,7 @@ export function Sidebar({ activeSection, onSelect, mobileOpen, onCloseMobile }: 
         <PWAInstallButton variant="sidebar" />
         <div className="text-xs space-y-1 pt-1">
           <div className="font-medium text-slate-900 truncate">
-            {user ? user.displayName || user.email : 'Espacio de demostración'}
+            {user ? user.displayName || user.email : 'IBM Casa de Dios'}
           </div>
           <div className="text-slate-500 flex items-center gap-1.5 truncate">
             <span>Rol: {ROLE_LABELS[activeRole] ?? activeRole}</span>
