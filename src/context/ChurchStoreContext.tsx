@@ -79,8 +79,8 @@ const LOCAL_KEYS = {
   staff: 'ekklesia_local_staff_v4_2026',
 } as const;
 
-// Tracks one-time recovery of BASE_DE_DATOS_2026 into an empty cloud DB so intentional deletes never re-seed
-const CLOUD_RECOVERY_FLAG_KEY = 'ekklesia_base2026_cloud_recovered_v1';
+// Tracks one-time recovery/completion of BASE_DE_DATOS_2026 into an empty or partially seeded cloud DB so intentional deletes never re-seed
+const CLOUD_RECOVERY_FLAG_KEY = 'ekklesia_base2026_cloud_complete_v2';
 const FK_SAFE_MEMBER_BATCH_SIZE = 5; // Max 5 * 2 FK exists() calls = 10 <= 20 Firestore batch limit
 const FK_SAFE_ATTENDANCE_BATCH_SIZE = 8; // Max 8 member + 1 event exists() calls <= 20 Firestore batch limit
 
@@ -1767,8 +1767,14 @@ export function ChurchStoreProvider({ children }: { children: React.ReactNode })
           getDocs(collection(db, 'members')),
         ]);
 
-        // If members already exist in cloud, mark recovered and leave user data untouched
-        if (!memSnap.empty) {
+        const existingMemIds = new Set(memSnap.docs.map((d) => d.id));
+        const isPartialBase2026Seed =
+          !memSnap.empty &&
+          memSnap.size < SEED_MEMBERS.length &&
+          memSnap.docs.every((d) => d.id.startsWith('mem_2026_'));
+
+        // If cloud DB already has complete data or custom non-seed records, mark done and leave user data untouched
+        if (!memSnap.empty && !isPartialBase2026Seed) {
           try {
             window.localStorage.setItem(CLOUD_RECOVERY_FLAG_KEY, 'true');
           } catch {
@@ -1804,25 +1810,33 @@ export function ChurchStoreProvider({ children }: { children: React.ReactNode })
           await commitBatchOps(parentOps, 100);
         }
 
-        const memberOps: BatchWriteOp[] = [];
-        for (const mem of SEED_MEMBERS) {
-          const { id, createdAt: _c, updatedAt: _u, ...rest } = mem;
-          const sanitized = sanitizeMemberPayload({ ...rest, ownerUid });
-          memberOps.push({
-            kind: 'set',
-            ref: doc(db, 'members', id),
-            data: { ...sanitized, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
-          });
+        const missingMembers = SEED_MEMBERS.filter((m) => !existingMemIds.has(m.id));
+        if (missingMembers.length > 0) {
+          const memberOps: BatchWriteOp[] = [];
+          for (const mem of missingMembers) {
+            const { id, createdAt: _c, updatedAt: _u, ...rest } = mem;
+            const sanitized = sanitizeMemberPayload({ ...rest, ownerUid });
+            memberOps.push({
+              kind: 'set',
+              ref: doc(db, 'members', id),
+              data: { ...sanitized, createdAt: serverTimestamp(), updatedAt: serverTimestamp() },
+            });
+          }
+          await commitBatchOps(memberOps, FK_SAFE_MEMBER_BATCH_SIZE);
         }
-        await commitBatchOps(memberOps, FK_SAFE_MEMBER_BATCH_SIZE);
 
         try {
           window.localStorage.setItem(CLOUD_RECOVERY_FLAG_KEY, 'true');
         } catch {
           // Ignore storage errors
         }
-        if (isMounted) {
-          notify('success', 'Base de Datos 2026 recuperada y sincronizada en la nube (60 miembros, 13 familias y 8 ministerios).');
+        if (isMounted && (parentOps.length > 0 || missingMembers.length > 0)) {
+          notify(
+            'success',
+            isPartialBase2026Seed
+              ? `Base de Datos 2026 completada en la nube: se sincronizaron ${missingMembers.length} miembros faltantes (${SEED_MEMBERS.length} en total).`
+              : 'Base de Datos 2026 recuperada y sincronizada en la nube (60 miembros, 13 familias y 8 ministerios).'
+          );
         }
       } catch (err) {
         console.error('BASE_DE_DATOS_2026 auto-recovery error:', err);

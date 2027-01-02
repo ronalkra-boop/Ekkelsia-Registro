@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, Calendar, Check, Lock } from 'lucide-react';
+import { Archive, BarChart3, Calendar, Check, Lock } from 'lucide-react';
 import { useChurchStore } from '../context/ChurchStoreContext';
 import type { AttendanceSession, AttendeeType } from '../types/church';
 import { generateSafeId, validateAttendanceInput } from '../utils/validation';
@@ -21,6 +21,7 @@ import {
 } from '../utils/attendanceSessions';
 import { AttendanceHistoryTab, type HistoryFilter } from './attendance/AttendanceHistoryTab';
 import { AttendanceLockedPanel } from './attendance/AttendanceLockedPanel';
+import { AttendanceStatsTab } from './attendance/AttendanceStatsTab';
 import { AttendanceTakePanel } from './attendance/AttendanceTakePanel';
 import { AttendanceDetailModal } from './attendance/AttendanceDetailModal';
 
@@ -28,7 +29,7 @@ interface AttendanceViewProps {
   initialEventId?: string;
 }
 
-type AttendanceViewMode = 'take' | 'history';
+type AttendanceViewMode = 'take' | 'history' | 'stats';
 type AttendanceScope = 'fixed' | 'scheduled';
 
 export function AttendanceView({ initialEventId }: AttendanceViewProps) {
@@ -400,10 +401,10 @@ export function AttendanceView({ initialEventId }: AttendanceViewProps) {
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="space-y-4 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
         <div
-          className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start"
+          className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start max-w-full overflow-x-auto"
           role="tablist"
           aria-label="Secciones de asistencia"
         >
@@ -412,39 +413,64 @@ export function AttendanceView({ initialEventId }: AttendanceViewProps) {
             role="tab"
             aria-selected={viewMode === 'take'}
             onClick={() => setViewMode('take')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
               viewMode === 'take'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Check className="w-3.5 h-3.5" />
-            Tomar asistencia
+            <span className="sm:hidden">Tomar</span>
+            <span className="hidden sm:inline">Tomar asistencia</span>
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={viewMode === 'history'}
             onClick={() => setViewMode('history')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
               viewMode === 'history'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
             <Archive className="w-3.5 h-3.5" />
-            Historial guardado ({attendanceSessions.length})
+            <span className="sm:hidden">Historial ({attendanceSessions.length})</span>
+            <span className="hidden sm:inline">
+              Historial guardado ({attendanceSessions.length})
+            </span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'stats'}
+            onClick={() => setViewMode('stats')}
+            className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              viewMode === 'stats'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>Estadísticas</span>
           </button>
         </div>
 
-        <p className="text-xs text-slate-500">
+        <p className="hidden sm:block text-xs text-slate-500">
           {isCloudMode
             ? 'Al guardar, el acta queda resguardada en la base de datos en la nube.'
             : 'Al guardar, el acta queda resguardada en este dispositivo. Conecta Google para sincronizar en la nube.'}
         </p>
       </div>
 
-      {viewMode === 'history' ? (
+      {viewMode === 'stats' ? (
+        <AttendanceStatsTab
+          sessions={attendanceSessions}
+          records={attendances}
+          members={members}
+          onGoToTakeAttendance={() => setViewMode('take')}
+        />
+      ) : viewMode === 'history' ? (
         <AttendanceHistoryTab
           savedStats={savedStats}
           historyFilter={historyFilter}
@@ -457,10 +483,10 @@ export function AttendanceView({ initialEventId }: AttendanceViewProps) {
       ) : (
         <>
           {/* Selector de Cultos Semanales Fijos o Eventos Programados aparte */}
-          <div className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="bg-white border border-slate-200 rounded-lg p-3.5 sm:p-5 space-y-3 sm:space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
               <div
-                className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start"
+                className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-md self-start max-w-full overflow-x-auto"
                 role="tablist"
                 aria-label="Tipo de registro de asistencia"
               >
@@ -475,7 +501,8 @@ export function AttendanceView({ initialEventId }: AttendanceViewProps) {
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Cultos semanales fijos
+                  <span className="sm:hidden">Cultos fijos</span>
+                  <span className="hidden sm:inline">Cultos semanales fijos</span>
                 </button>
                 <button
                   type="button"
@@ -488,30 +515,33 @@ export function AttendanceView({ initialEventId }: AttendanceViewProps) {
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  Eventos programados ({sortedEvents.length})
+                  <span className="sm:hidden">Eventos ({sortedEvents.length})</span>
+                  <span className="hidden sm:inline">
+                    Eventos programados ({sortedEvents.length})
+                  </span>
                 </button>
               </div>
 
               {activeTarget && (
-                <div className="flex items-center gap-6 text-sm shrink-0">
+                <div className="grid grid-cols-3 sm:flex sm:items-center gap-2 sm:gap-6 text-sm shrink-0 bg-slate-50 sm:bg-transparent rounded-md p-2 sm:p-0">
                   <div>
-                    <p className="text-xs text-slate-500">Presentes</p>
+                    <p className="text-[11px] sm:text-xs text-slate-500">Presentes</p>
                     <p
-                      className="text-2xl font-semibold font-mono text-slate-900 tabular-nums"
+                      className="text-lg sm:text-2xl font-semibold font-mono text-slate-900 tabular-nums"
                       data-testid="attendance-present-count"
                     >
                       {displayedPresentCount}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-slate-500">Visitantes</p>
-                    <p className="text-2xl font-semibold font-mono text-blue-900 tabular-nums">
+                    <p className="text-[11px] sm:text-xs text-slate-500">Visitantes</p>
+                    <p className="text-lg sm:text-2xl font-semibold font-mono text-blue-900 tabular-nums">
                       {displayedVisitorsCount}
                     </p>
                   </div>
                   <div>
-                    <p className="text-xs text-slate-500">Aforo esperado</p>
-                    <p className="text-2xl font-semibold font-mono text-slate-500 tabular-nums">
+                    <p className="text-[11px] sm:text-xs text-slate-500">Aforo</p>
+                    <p className="text-lg sm:text-2xl font-semibold font-mono text-slate-500 tabular-nums">
                       {activeTarget.capacidadEsperada}
                     </p>
                   </div>
@@ -522,7 +552,7 @@ export function AttendanceView({ initialEventId }: AttendanceViewProps) {
             {scope === 'fixed' ? (
               <div className="space-y-3 pt-1">
                 <div
-                  className="grid grid-cols-1 sm:grid-cols-2 gap-3"
+                  className="grid grid-cols-2 gap-2 sm:gap-3"
                   role="group"
                   aria-label="Seleccionar culto fijo semanal"
                 >
@@ -540,37 +570,43 @@ export function AttendanceView({ initialEventId }: AttendanceViewProps) {
                         type="button"
                         aria-pressed={isSelected}
                         onClick={() => handleSelectFixedService(svc)}
-                        className={`text-left rounded-lg border p-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-800/30 ${
+                        className={`text-left rounded-lg border p-3 sm:p-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-800/30 ${
                           isSelected
                             ? 'bg-blue-50/70 border-blue-900 ring-1 ring-blue-900/15'
                             : 'bg-white border-slate-200 hover:border-slate-300'
                         }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-medium text-blue-900">
-                            {svc.frecuenciaLabel} · {svc.horaLabel}
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="text-[11px] sm:text-xs font-medium text-blue-900 truncate">
+                            <span className="sm:hidden">{svc.diaNombre} · {svc.horaLabel}</span>
+                            <span className="hidden sm:inline">{svc.frecuenciaLabel} · {svc.horaLabel}</span>
                           </span>
                           {sessionForDate ? (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-700 shrink-0">
                               <Lock className="w-3 h-3" />
-                              Guardada
+                              <span className="hidden sm:inline">Guardada</span>
                             </span>
                           ) : isSelected ? (
-                            <span className="text-[11px] font-medium text-blue-900">
+                            <span className="hidden sm:inline text-[11px] font-medium text-blue-900">
                               Seleccionado
                             </span>
                           ) : null}
                         </div>
-                        <p className="text-base font-semibold text-slate-900 mt-1">{svc.titulo}</p>
-                        <p className="text-xs text-slate-500 mt-1 tabular-nums">
-                          {formatServiceDateSpanish(dateToCheck)} ·{' '}
-                          {sessionForDate ? (
-                            <span className="font-medium text-slate-700">
-                              {sessionForDate.totalPresentes} presentes (resguardada)
-                            </span>
-                          ) : (
-                            <span>Sin guardar aún</span>
-                          )}
+                        <p className="text-sm sm:text-base font-semibold text-slate-900 mt-1 truncate">
+                          {svc.titulo}
+                        </p>
+                        <p className="text-[11px] sm:text-xs text-slate-500 mt-1 tabular-nums truncate">
+                          {formatServiceDateSpanish(dateToCheck)}
+                          <span className="hidden sm:inline">
+                            {' · '}
+                            {sessionForDate ? (
+                              <span className="font-medium text-slate-700">
+                                {sessionForDate.totalPresentes} presentes (resguardada)
+                              </span>
+                            ) : (
+                              <span>Sin guardar aún</span>
+                            )}
+                          </span>
                         </p>
                       </button>
                     );

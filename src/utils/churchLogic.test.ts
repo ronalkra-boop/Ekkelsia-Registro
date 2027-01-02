@@ -51,6 +51,7 @@ import {
 import { toLocalIsoDate } from './dateUtils';
 import { decodeTextBuffer, detectCsvDelimiter, parseCsvToMatrix } from './csvParser';
 import { getRoleCapabilities, makeInviteIdFromEmail } from './permissions';
+import { buildAttendanceAnalyticsReport } from './attendanceAnalytics';
 
 test('validateMemberInput catches empty required fields, invalid email, and minor consent guardian', () => {
   const errs = validateMemberInput({
@@ -645,4 +646,131 @@ test('all BASE_DE_DATOS_2026 seed records comply with Firestore schema rules and
     if (data.familiaId) assert.ok(famIds.has(data.familiaId), `${mem.id} missing family FK ${data.familiaId}`);
     if (data.ministerioId) assert.ok(minIds.has(data.ministerioId), `${mem.id} missing ministry FK ${data.ministerioId}`);
   }
+});
+
+test('buildAttendanceAnalyticsReport segments women, men, youth, children, and visitors across weekly, monthly, and annual periods', () => {
+  const baseMember = {
+    ownerUid: 'u1',
+    tipoDocumento: 'CC' as const,
+    documentoIdentidad: '123',
+    estadoCivil: 'Soltero/a' as const,
+    telefono: '',
+    email: '',
+    direccion: '',
+    barrio: '',
+    profesionOcupacion: '',
+    procedenciaTipo: 'Local' as const,
+    iglesiaProcedencia: '',
+    lugarProcedencia: '',
+    discipuladoEstado: 'SI' as const,
+    cargo: '',
+    familiaId: '',
+    rolFamiliar: '',
+    estadoMembresia: 'Activo' as const,
+    bautizado: true,
+    fechaBautismo: '',
+    fechaIngreso: '2025-01-01',
+    ministerioId: '',
+    notasPastorales: '',
+  };
+
+  const sampleMembers = [
+    { ...baseMember, id: 'm_mujer', codigoMiembro: 'M1', nombres: 'Ana', apellidos: 'Gómez', genero: 'Femenino' as const, fechaNacimiento: '1985-05-10' },
+    { ...baseMember, id: 'm_hombre', codigoMiembro: 'M2', nombres: 'Luis', apellidos: 'Pérez', genero: 'Masculino' as const, fechaNacimiento: '1982-03-15' },
+    { ...baseMember, id: 'm_joven', codigoMiembro: 'M3', nombres: 'Sofía', apellidos: 'Díaz', genero: 'Femenino' as const, fechaNacimiento: '2005-06-20' },
+    { ...baseMember, id: 'm_nino', codigoMiembro: 'M4', nombres: 'Mateo', apellidos: 'Ruiz', tipoDocumento: 'TI' as const, genero: 'Masculino' as const, fechaNacimiento: '2015-08-01' },
+  ];
+
+  const sampleSessions = [
+    {
+      id: 'svc_escuela_dominical__2026-11-08',
+      ownerUid: 'u1',
+      eventoId: 'svc_escuela_dominical',
+      tituloServicio: 'Escuela Dominical',
+      fecha: '2026-11-08',
+      estado: 'Guardada' as const,
+      totalPresentes: 5,
+      totalMiembros: 4,
+      totalVisitantes: 1,
+      guardadoPor: 'Pastor',
+      observaciones: '',
+      edicionesCount: 0,
+    },
+    {
+      id: 'svc_culto_oracion__2026-11-12',
+      ownerUid: 'u1',
+      eventoId: 'svc_culto_oracion',
+      tituloServicio: 'Culto de Oración',
+      fecha: '2026-11-12',
+      estado: 'Guardada' as const,
+      totalPresentes: 2,
+      totalMiembros: 2,
+      totalVisitantes: 0,
+      guardadoPor: 'Pastor',
+      observaciones: '',
+      edicionesCount: 0,
+    },
+  ];
+
+  const sampleRecords = [
+    { id: 'r1', ownerUid: 'u1', eventoId: 'svc_escuela_dominical', miembroId: 'm_mujer', nombreAsistente: 'Ana Gómez', fecha: '2026-11-08', tipoAsistente: 'Miembro' as const, presente: true, observaciones: '' },
+    { id: 'r2', ownerUid: 'u1', eventoId: 'svc_escuela_dominical', miembroId: 'm_hombre', nombreAsistente: 'Luis Pérez', fecha: '2026-11-08', tipoAsistente: 'Miembro' as const, presente: true, observaciones: '' },
+    { id: 'r3', ownerUid: 'u1', eventoId: 'svc_escuela_dominical', miembroId: 'm_joven', nombreAsistente: 'Sofía Díaz', fecha: '2026-11-08', tipoAsistente: 'Miembro' as const, presente: true, observaciones: '' },
+    { id: 'r4', ownerUid: 'u1', eventoId: 'svc_escuela_dominical', miembroId: 'm_nino', nombreAsistente: 'Mateo Ruiz', fecha: '2026-11-08', tipoAsistente: 'Miembro' as const, presente: true, observaciones: '' },
+    { id: 'r5', ownerUid: 'u1', eventoId: 'svc_escuela_dominical', miembroId: '', nombreAsistente: 'Carlos Invitado', fecha: '2026-11-08', tipoAsistente: 'Primera Vez' as const, presente: true, observaciones: '' },
+    { id: 'r6', ownerUid: 'u1', eventoId: 'svc_culto_oracion', miembroId: 'm_mujer', nombreAsistente: 'Ana Gómez', fecha: '2026-11-12', tipoAsistente: 'Miembro' as const, presente: true, observaciones: '' },
+    { id: 'r7', ownerUid: 'u1', eventoId: 'svc_culto_oracion', miembroId: 'm_hombre', nombreAsistente: 'Luis Pérez', fecha: '2026-11-12', tipoAsistente: 'Miembro' as const, presente: true, observaciones: '' },
+  ];
+
+  const monthly = buildAttendanceAnalyticsReport({
+    sessions: sampleSessions,
+    records: sampleRecords,
+    members: sampleMembers,
+    granularity: 'mensual',
+    serviceFilter: 'todos',
+    selectedYear: '2026',
+  });
+
+  assert.equal(monthly.sessionsCount, 2);
+  assert.equal(monthly.series.length, 12);
+  assert.deepEqual(
+    {
+      total: monthly.totals.total,
+      mujeres: monthly.totals.mujeres,
+      hombres: monthly.totals.hombres,
+      jovenes: monthly.totals.jovenes,
+      ninos: monthly.totals.ninos,
+      visitantes: monthly.totals.visitantes,
+    },
+    { total: 7, mujeres: 2, hombres: 2, jovenes: 1, ninos: 1, visitantes: 1 }
+  );
+
+  const nov = monthly.series.find((p) => p.periodKey === '2026-11');
+  assert.ok(nov);
+  assert.equal(nov.sessionsCount, 2);
+  assert.equal(nov.total, 7);
+
+  const weekly = buildAttendanceAnalyticsReport({
+    sessions: sampleSessions,
+    records: sampleRecords,
+    members: sampleMembers,
+    granularity: 'semanal',
+    serviceFilter: 'svc_escuela_dominical',
+    selectedYear: '2026',
+  });
+  assert.equal(weekly.sessionsCount, 1);
+  assert.equal(weekly.series.length, 1);
+  assert.equal(weekly.totals.visitantes, 1);
+
+  const annual = buildAttendanceAnalyticsReport({
+    sessions: sampleSessions,
+    records: sampleRecords,
+    members: sampleMembers,
+    granularity: 'anual',
+    serviceFilter: 'todos',
+    selectedYear: '2026',
+  });
+  assert.equal(annual.series.length, 1);
+  assert.equal(annual.series[0].periodKey, '2026');
+  assert.equal(annual.series[0].total, 7);
 });
